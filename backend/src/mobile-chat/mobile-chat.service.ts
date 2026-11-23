@@ -13,6 +13,7 @@ import {
 import { TextPump, TurnGate } from './mobile-chat.stream';
 import { fetchImage, stitchVertical } from './mobile-chat.stitch';
 import { OssService } from '../oss/oss.service';
+import { TenantContextService } from '../tenancy/tenant-context.service';
 
 export type TurnSink = (event: string, data: Record<string, unknown>) => void;
 export interface PreparedTurn {
@@ -69,7 +70,8 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
   private sweepTimer?: ReturnType<typeof setInterval>;
 
   constructor(private readonly prisma: PrismaService, private readonly xiaot: XiaotAgentService,
-    private readonly productions: VideoProductionService, @Optional() config?: ConfigService, @Optional() private readonly oss?: OssService) {
+    private readonly productions: VideoProductionService, @Optional() config?: ConfigService, @Optional() private readonly oss?: OssService,
+    @Optional() private readonly tenantContext?: TenantContextService) {
     const num = (key: string, fallback: number) => {
       const n = Number(config?.get<string>(key) ?? process.env[key]);
       return Number.isFinite(n) && n >= 0 ? n : fallback;
@@ -89,8 +91,10 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
     this.sweepTimer = setInterval(() => this.gate.sweep(), 5 * 60_000);
     this.sweepTimer.unref?.();
     // 单实例 fork 部署：启动时不可能有在飞回合，上次进程留下的 streaming 一律标为中断。
-    await this.prisma.mobileMessage.updateMany({ where: { status: 'streaming' },
-      data: { status: 'error', content: '服务重启，本条回复中断，请重新发送' } })
+    // 启动时无请求上下文，须平台态跨租户执行，否则只会修复主站租户的消息。
+    const recover = () => this.prisma.mobileMessage.updateMany({ where: { status: 'streaming' },
+      data: { status: 'error', content: '服务重启，本条回复中断，请重新发送' } });
+    await (this.tenantContext ? this.tenantContext.runAsPlatform(recover) : recover())
       .catch(error => this.logger.warn(`mobile chat recovery failed: ${errText(error)}`));
   }
 

@@ -76,12 +76,13 @@ export class ApiUsageRollupService {
         // ALLOW_RAW_NO_TENANT: 平台级日聚合按全局唯一 userId 汇总，读取时执行租户过滤。
         this.prisma.$executeRaw`
           INSERT INTO "ApiUsageDailyStat" (
-            "id", "day", "userId", "serviceType", "serviceName", "provider", "responseStatus",
+            "id", "day", "tenantId", "userId", "serviceType", "serviceName", "provider", "responseStatus",
             "totalCalls", "totalCredits", "inputTokens", "outputTokens", "sumProcessTime", "procTimeCount", "updatedAt"
           )
           SELECT
             gen_random_uuid()::text,
             ${day}::date,
+            MIN("tenantId"),
             "userId", "serviceType", "serviceName", "provider", "responseStatus",
             COUNT(*)::int,
             COALESCE(SUM("creditsUsed"), 0)::int,

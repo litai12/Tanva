@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CollabEventBus } from '../team-collab/collab-event-bus.service';
+import { TenantContextService } from '../tenancy/tenant-context.service';
 import type {
   CollabEnvelope,
   CommentChangeAction,
@@ -50,6 +51,7 @@ export class CanvasCommentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly bus: CollabEventBus,
+    private readonly tenantContext: TenantContextService,
   ) {}
 
   // ---- 读取 ----
@@ -105,7 +107,8 @@ export class CanvasCommentsService {
         y: typeof dto.y === 'number' ? dto.y : null,
         createdById: userId,
         comments: {
-          create: { authorId: userId, body, mentions, imageUrls },
+          // 租户扩展只改写顶层 data，嵌套创建需显式带 tenantId，否则落列默认值 'default'。
+          create: { tenantId: this.tenantContext.getTenantId(), authorId: userId, body, mentions, imageUrls },
         },
       },
       include: {

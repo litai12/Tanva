@@ -119,6 +119,7 @@ model UserTemplate {
 }
 
 model StoryboardSkill {
+  tenantId String @default("default")
   id        String   @id @default(uuid())
   userId    String
   name      String
@@ -128,9 +129,11 @@ model StoryboardSkill {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, updatedAt(sort: Desc)])
+  @@index([tenantId])
 }
 
 model UserPromptLibraryItem {
+  tenantId String @default("default")
   id          String   @id @default(uuid())
   userId      String
   title       String
@@ -144,9 +147,11 @@ model UserPromptLibraryItem {
 
   @@index([userId, updatedAt(sort: Desc)])
   @@index([userId, mediaType, updatedAt(sort: Desc)])
+  @@index([tenantId])
 }
 
 model UserPromptLibraryFavorite {
+  tenantId String @default("default")
   id        String   @id @default(uuid())
   userId    String
   source    String
@@ -156,6 +161,7 @@ model UserPromptLibraryFavorite {
 
   @@unique([userId, source, promptId])
   @@index([userId, createdAt(sort: Desc)])
+  @@index([tenantId])
 }
 
 model RefreshToken {
@@ -206,18 +212,21 @@ model Project {
 /// Architecture, BIM and procurement state is kept separate from Project.contentJson.
 /// This prevents operational records from entering the design JSON/OSS snapshot.
 model ProjectEngineeringState {
+  tenantId String @default("default")
   projectId  String   @id
   version    Int      @default(1)
   state      Json     @default("{}")
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  @@index([tenantId])
 }
 
 /// 画布评论线程（Figma 式）：锚定到画布坐标(x/y, flow 坐标系)，pin 随平移缩放移动。
 /// nodeId 保留为可选(历史节点锚定数据/未来扩展)，当前主路径走 x/y 自由落点。
 /// resolve 是线程级语义(只对线程有意义，回复不单独 resolve)。
 model CanvasCommentThread {
+  tenantId String @default("default")
   id           String    @id @default(uuid())
   projectId    String
   nodeId       String?
@@ -236,11 +245,13 @@ model CanvasCommentThread {
 
   @@index([projectId, nodeId])
   @@index([projectId, resolved])
+  @@index([tenantId])
 }
 
 /// 线程内的单条评论/回复。软删(deletedAt)：返回时正文显示为「已删除」但保留占位与排序。
 /// mentions 存被 @ 的 userId 数组(本期仅高亮，不做通知)；服务端校验其为项目可访问用户。
 model CanvasComment {
+  tenantId String @default("default")
   id        String    @id @default(uuid())
   threadId  String
   authorId  String
@@ -257,6 +268,7 @@ model CanvasComment {
 
   @@index([threadId, createdAt])
   @@index([authorId])
+  @@index([tenantId])
 }
 
 model WorkflowHistory {
@@ -451,6 +463,7 @@ model ApiUsageRecord {
 /// 由定时任务从 ApiUsageRecord 滚动生成，用于 admin 统计的历史部分；
 /// 「昨天+今天」仍从明细表实时读，避免与未滚动完成的当天数据重复/缺口。
 model ApiUsageDailyStat {
+  tenantId String @default("default")
   id             String   @id @default(uuid())
   day            DateTime @db.Date
   userId         String
@@ -469,6 +482,7 @@ model ApiUsageDailyStat {
   @@unique([day, userId, serviceType, serviceName, provider, responseStatus], map: "ApiUsageDailyStat_grain_key")
   @@index([day, serviceType])
   @@index([day, userId])
+  @@index([tenantId])
 }
 
 model CreditPricing {
@@ -637,6 +651,7 @@ model GlobalImageHistory {
 }
 
 model GenerationImageAsset {
+  tenantId String @default("default")
   id               String                 @id @default(uuid())
   userId           String
   requestSignature String
@@ -663,9 +678,11 @@ model GenerationImageAsset {
   @@index([userId, requestSignature, status, createdAt])
   @@index([requestSignature, status, createdAt])
   @@index([userId, createdAt(sort: Desc)])
+  @@index([tenantId])
 }
 
 model GenerationImageReuse {
+  tenantId String @default("default")
   id               String               @id @default(uuid())
   userId           String
   assetId          String
@@ -679,6 +696,7 @@ model GenerationImageReuse {
   @@index([userId, requestSignature, createdAt])
   @@index([assetId, createdAt])
   @@index([apiUsageId])
+  @@index([tenantId])
 }
 
 model PublicTemplate {
@@ -713,6 +731,7 @@ model SystemSetting {
 }
 
 model AnnouncementView {
+  tenantId String @default("default")
   id             String   @id @default(uuid())
   userId         String
   announcementId String
@@ -723,6 +742,7 @@ model AnnouncementView {
 
   @@unique([userId, announcementId])
   @@index([announcementId])
+  @@index([tenantId])
 }
 
 // 节点配置管理 - 控制前端节点面板的显示状态和计费
@@ -1137,6 +1157,7 @@ model TenantDomain {
 // currentVersion 仅作展示/计数，不可回滚；API 据此合成 latestVersion 返给前端。
 // 作用域：personal = teamId 为 null 且 ownerId=用户；team = teamId 非空（ownerId 仅记录创建者，团队鉴权按 teamId）。
 model MaterialAsset {
+  tenantId String @default("default")
   id             String   @id @default(uuid())
   ownerId        String   // 创建者；个人作用域同时用于鉴权
   teamId         String?  // null = 个人资产
@@ -1152,9 +1173,11 @@ model MaterialAsset {
   @@index([ownerId, teamId, kind, updatedAt(sort: Desc)])
   @@index([teamId, kind, updatedAt(sort: Desc)])
   @@index([folderId])
+  @@index([tenantId])
 }
 
 model MaterialFolder {
+  tenantId String @default("default")
   id        String   @id @default(uuid())
   ownerId   String?  // 个人文件夹（teamId 为 null 时使用）
   teamId    String?  // 团队文件夹
@@ -1163,11 +1186,13 @@ model MaterialFolder {
 
   @@index([ownerId])
   @@index([teamId])
+  @@index([tenantId])
 }
 
 
 // Desktop and website company knowledge: text only, immutable accepted revisions.
 model EnterpriseKnowledgeDocument {
+  tenantId String @default("default")
   id String @id @default(uuid())
   ownerId String
   teamId String?
@@ -1189,9 +1214,11 @@ model EnterpriseKnowledgeDocument {
   revisions EnterpriseKnowledgeRevision[]
   @@index([ownerId, teamId, deletedAt, updatedAt], map: "enterprise_knowledge_owner_space_idx")
   @@index([teamId, deletedAt, enterpriseName, category], map: "enterprise_knowledge_team_category_idx")
+  @@index([tenantId])
 }
 
 model EnterpriseKnowledgeRevision {
+  tenantId String @default("default")
   id String @id @default(uuid())
   documentId String
   document EnterpriseKnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
@@ -1200,10 +1227,12 @@ model EnterpriseKnowledgeRevision {
   actorId String
   createdAt DateTime @default(now())
   @@unique([documentId, version])
+  @@index([tenantId])
 }
 
 /// 移动端 /m 对话会话（对话经 TapCanvas，成片走 video-productions）。
 model MobileConversation {
+  tenantId String @default("default")
   id            String    @id @default(uuid())
   userId        String
   title         String    @default("新会话")
@@ -1213,10 +1242,12 @@ model MobileConversation {
   deletedAt     DateTime?
 
   @@index([userId, lastMessageAt])
+  @@index([tenantId])
 }
 
 /// 移动端对话消息。kind: text / job（成片任务卡，jobId = VideoTask.id）/ error。
 model MobileMessage {
+  tenantId String @default("default")
   id             String   @id @default(uuid())
   conversationId String
   userId         String
@@ -1230,4 +1261,5 @@ model MobileMessage {
 
   @@index([conversationId, createdAt])
   @@index([jobId])
+  @@index([tenantId])
 }
