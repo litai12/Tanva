@@ -29,17 +29,18 @@ func buildCanonicalModelList(models []model.Model) []model.Model {
 		if canonicalName == "" {
 			continue
 		}
+		dedupeKey := strings.ToLower(canonicalName)
 
-		entry, exists := rowsByCanonical[canonicalName]
+		entry, exists := rowsByCanonical[dedupeKey]
 		if !exists {
 			normalized := raw
 			normalized.ModelName = canonicalName
-			rowsByCanonical[canonicalName] = &canonicalModelRow{
+			rowsByCanonical[dedupeKey] = &canonicalModelRow{
 				value:         normalized,
 				sourceName:    raw.ModelName,
 				fromCanonical: raw.ModelName == canonicalName,
 			}
-			order = append(order, canonicalName)
+			order = append(order, dedupeKey)
 			continue
 		}
 
@@ -47,8 +48,8 @@ func buildCanonicalModelList(models []model.Model) []model.Model {
 	}
 
 	result := make([]model.Model, 0, len(order))
-	for _, canonicalName := range order {
-		result = append(result, rowsByCanonical[canonicalName].value)
+	for _, dedupeKey := range order {
+		result = append(result, rowsByCanonical[dedupeKey].value)
 	}
 	return result
 }
@@ -58,14 +59,27 @@ func buildCanonicalModelParamsCatalog(models []model.Model) map[string]dto.Model
 	if len(models) == 0 {
 		return result
 	}
+	canonicalKeyByLower := make(map[string]string, len(models))
 
 	for _, raw := range models {
 		canonicalName := model.CanonicalModelKey(raw.ModelName)
 		if canonicalName == "" {
 			continue
 		}
+		lowerKey := strings.ToLower(canonicalName)
+		targetKey, exists := canonicalKeyByLower[lowerKey]
+		if !exists {
+			targetKey = canonicalName
+			canonicalKeyByLower[lowerKey] = targetKey
+		} else if raw.ModelName == canonicalName && targetKey != canonicalName && raw.ModelName == strings.ToLower(raw.ModelName) {
+			// Prefer exact lowercase canonical key if seen later.
+			result[canonicalName] = result[targetKey]
+			delete(result, targetKey)
+			targetKey = canonicalName
+			canonicalKeyByLower[lowerKey] = targetKey
+		}
 
-		entry := result[canonicalName]
+		entry := result[targetKey]
 		if entry.Kind == "" && strings.TrimSpace(raw.Kind) != "" {
 			entry.Kind = raw.Kind
 		}
@@ -79,7 +93,7 @@ func buildCanonicalModelParamsCatalog(models []model.Model) map[string]dto.Model
 		if entry.Params == nil {
 			entry.Params = []dto.ModelParamSpec{}
 		}
-		result[canonicalName] = entry
+		result[targetKey] = entry
 	}
 
 	return result
@@ -90,7 +104,10 @@ func mergeCanonicalModelRow(entry *canonicalModelRow, raw model.Model, canonical
 		return
 	}
 
-	shouldReplaceBase := raw.ModelName == canonicalName && !entry.fromCanonical
+	preferLowercaseExact := raw.ModelName == canonicalName &&
+		canonicalName == strings.ToLower(canonicalName) &&
+		entry.value.ModelName != canonicalName
+	shouldReplaceBase := (raw.ModelName == canonicalName && !entry.fromCanonical) || preferLowercaseExact
 	if shouldReplaceBase {
 		replacement := raw
 		replacement.ModelName = canonicalName

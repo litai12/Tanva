@@ -74,6 +74,7 @@ import {
   calculateDoubaoSeedVideoAnalysisDurationBilling,
   isDoubaoSeedDurationPricedModel,
 } from '../ai/services/doubao-seed-video-analysis-pricing';
+import { quoteDynamicVideoModelCreditsFromNewApi } from '../ai/services/dynamic-video-catalog';
 
 let IORedis: any;
 try {
@@ -196,6 +197,7 @@ const STALE_PENDING_VIDEO_SERVICE_TYPES: ServiceType[] = [
   'doubao-video',
   'happyhorse-r2v-video',
   'hailuo-video',
+  'new-api-video',
 ];
 const FREE_USER_IMAGE_LIMITED_SERVICES: ServiceType[] = [
   ...STALE_PENDING_IMAGE_SERVICE_TYPES,
@@ -218,6 +220,7 @@ const FREE_USER_VIDEO_LIMITED_SERVICES: ServiceType[] = [
   'doubao-video',
   'happyhorse-r2v-video',
   'hailuo-video',
+  'new-api-video',
 ];
 
 export interface DeductCreditsResult {
@@ -774,6 +777,69 @@ export class CreditsService {
     });
     if (!pricing) {
       throw new BadRequestException(`未知的服务类型: ${params.serviceType}`);
+    }
+
+    if (params.serviceType === 'new-api-video') {
+      const dynamicModelKey =
+        (typeof params.model === 'string' && params.model.trim()) ||
+        (typeof normalizedRequestParams?.managedModelKey === 'string' &&
+          normalizedRequestParams.managedModelKey.trim()) ||
+        (typeof normalizedRequestParams?.model === 'string' &&
+          normalizedRequestParams.model.trim()) ||
+        '';
+      if (!dynamicModelKey) {
+        throw new BadRequestException('动态视频积分试算缺少模型标识');
+      }
+      const durationRaw = Number(
+        normalizedRequestParams?.duration ?? normalizedRequestParams?.durationSec,
+      );
+      const resolutionRaw =
+        typeof normalizedRequestParams?.resolution === 'string'
+          ? normalizedRequestParams.resolution
+          : undefined;
+      let dynamicQuote = await quoteDynamicVideoModelCreditsFromNewApi({
+        modelKey: dynamicModelKey,
+        duration: Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined,
+        resolution: resolutionRaw,
+        container: 'all',
+      });
+      if (!dynamicQuote) {
+        dynamicQuote = await quoteDynamicVideoModelCreditsFromNewApi({
+          modelKey: dynamicModelKey,
+          duration: Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined,
+          resolution: resolutionRaw,
+          container: 'all',
+          refresh: true,
+        });
+      }
+      if (!dynamicQuote) {
+        throw new BadRequestException(`视频模型 ${dynamicModelKey} 当前未启用或不可用`);
+      }
+
+      const managedRoutePricing: ResolvedManagedPricing = {
+        source: 'new-api' as any,
+        vendorKey: 'new-api',
+        label: dynamicQuote.model.label,
+        price: {
+          credits: dynamicQuote.credits,
+          priceYuan: dynamicQuote.priceCny,
+        },
+      };
+      return {
+        pricing,
+        creditsToDeduct: dynamicQuote.credits,
+        managedRoutePricing,
+        effectiveRequestParams: {
+          ...(normalizedRequestParams || {}),
+          managedModelKey: dynamicQuote.model.key,
+          model: dynamicQuote.model.key,
+          duration: dynamicQuote.duration,
+          resolution: dynamicQuote.resolution,
+          pricingSource: 'new-api',
+        },
+        requestedProvider: 'new-api',
+        serviceName: dynamicQuote.model.label || pricing.serviceName,
+      };
     }
 
     let creditsToDeduct: number = pricing.creditsPerCall;

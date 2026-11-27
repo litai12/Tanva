@@ -9,10 +9,30 @@ import {
   validateVideoGenerationResponse,
 } from "./videoProviderResponse";
 import type { Seedance25OmniReferenceTaskType } from "./seedance25TaskType";
+import {
+  dedupeDynamicVideoModels,
+  type DynamicVideoModelCatalog,
+} from "./dynamicVideoModelCatalog";
 
 export type { Seedance25OmniReferenceTaskType } from "./seedance25TaskType";
+export type {
+  DynamicVideoModelCatalog,
+  DynamicVideoModelParamSpec,
+  DynamicVideoModelPricing,
+  DynamicVideoModelPricingUnitPrice,
+  DynamicVideoModelSpec,
+} from "./dynamicVideoModelCatalog";
 
-export type VideoProvider = "kling" | "kling-2.6" | "kling-o3" | "vidu" | "viduq3-pro" | "doubao" | "wan2.7" | "hailuo";
+export type VideoProvider =
+  | "kling"
+  | "kling-2.6"
+  | "kling-o3"
+  | "vidu"
+  | "viduq3-pro"
+  | "doubao"
+  | "wan2.7"
+  | "hailuo"
+  | "new-api";
 
 const buildIdempotencyKey = (scope: string): string => {
   try {
@@ -155,6 +175,77 @@ export async function getHailuoModelCatalog(): Promise<HailuoModelCatalog> {
   const response = await fetchWithAuth(`${getApiBaseUrl()}/api/ai/video-providers/hailuo/models`);
   if (!response.ok) throw new Error(`获取 Hailuo 模型规格失败 (${response.status})`);
   return response.json();
+}
+
+const DYNAMIC_VIDEO_CATALOG_TTL_MS = 60_000;
+const dynamicVideoCatalogCache = new Map<
+  string,
+  { data: DynamicVideoModelCatalog; expiresAt: number }
+>();
+const dynamicVideoCatalogInFlight = new Map<string, Promise<DynamicVideoModelCatalog>>();
+
+export function getCachedDynamicVideoModelCatalog(
+  container = "seedance",
+): DynamicVideoModelCatalog | null {
+  const normalizedContainer = container.trim() || "seedance";
+  const entry = dynamicVideoCatalogCache.get(normalizedContainer);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) return null;
+  return entry.data;
+}
+
+export function clearDynamicVideoModelCatalogCache(container?: string): void {
+  if (typeof container === "string" && container.trim()) {
+    dynamicVideoCatalogCache.delete(container.trim());
+    return;
+  }
+  dynamicVideoCatalogCache.clear();
+}
+
+export async function getDynamicVideoModelCatalog(
+  container = "seedance",
+  options?: { force?: boolean },
+): Promise<DynamicVideoModelCatalog> {
+  const normalizedContainer = container.trim() || "seedance";
+  const force = Boolean(options?.force);
+
+  if (!force) {
+    const cached = getCachedDynamicVideoModelCatalog(normalizedContainer);
+    if (cached) return cached;
+    const inFlight = dynamicVideoCatalogInFlight.get(normalizedContainer);
+    if (inFlight) return inFlight;
+  }
+
+  const refreshQuery = force ? "&refresh=true" : "";
+  const requestPromise = (async () => {
+    const response = await fetchWithAuth(
+      `${getApiBaseUrl()}/api/ai/video-providers/models?container=${encodeURIComponent(normalizedContainer)}${refreshQuery}`,
+    );
+    if (!response.ok) {
+      throw new Error(`获取动态视频模型目录失败 (${response.status})`);
+    }
+    const payload = (await response.json()) as DynamicVideoModelCatalog;
+    const normalized: DynamicVideoModelCatalog = {
+      container: payload?.container || normalizedContainer,
+      source: "new-api",
+      fetchedAt: payload?.fetchedAt,
+      models: dedupeDynamicVideoModels(payload?.models),
+    };
+    dynamicVideoCatalogCache.set(normalizedContainer, {
+      data: normalized,
+      expiresAt: Date.now() + DYNAMIC_VIDEO_CATALOG_TTL_MS,
+    });
+    return normalized;
+  })();
+
+  dynamicVideoCatalogInFlight.set(normalizedContainer, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    if (dynamicVideoCatalogInFlight.get(normalizedContainer) === requestPromise) {
+      dynamicVideoCatalogInFlight.delete(normalizedContainer);
+    }
+  }
 }
 
 /**

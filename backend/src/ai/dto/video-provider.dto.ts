@@ -30,8 +30,8 @@ export type Seedance25OmniReferenceTaskType =
 
 export class VideoProviderRequestDto {
   @ApiProperty({ description: 'Provider' })
-  @IsEnum(['kling', 'kling-2.6', 'kling-o3', 'vidu', 'viduq3-pro', 'doubao', 'wan2.7', 'hailuo'])
-  provider!: 'kling' | 'kling-2.6' | 'kling-o3' | 'vidu' | 'viduq3-pro' | 'doubao' | 'wan2.7' | 'hailuo';
+  @IsEnum(['kling', 'kling-2.6', 'kling-o3', 'vidu', 'viduq3-pro', 'doubao', 'wan2.7', 'hailuo', 'new-api'])
+  provider!: 'kling' | 'kling-2.6' | 'kling-o3' | 'vidu' | 'viduq3-pro' | 'doubao' | 'wan2.7' | 'hailuo' | 'new-api';
 
   @ApiProperty({ description: 'Hailuo model version', required: false })
   @IsOptional()
@@ -191,10 +191,15 @@ export class VideoProviderRequestDto {
   @IsBoolean()
   watermark?: boolean;
 
-  @ApiProperty({ description: 'Generate audio (Seedance 2.0)', required: false })
+  @ApiProperty({ description: 'Generate audio (Seedance 2.0 / dynamic new-api models)', required: false })
   @IsOptional()
   @IsBoolean()
   generateAudio?: boolean;
+
+  @ApiProperty({ description: 'Optional random seed for reproducible video generation', required: false })
+  @IsOptional()
+  @IsNumber()
+  seed?: number;
 
   @ApiProperty({ description: 'Generate sound (Kling)', required: false })
   @IsOptional()

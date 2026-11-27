@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"sync"
@@ -40,11 +41,22 @@ type Pricing struct {
 }
 
 type ParamPricing struct {
-	Currency    string               `json:"currency"`
-	BillingMode string               `json:"billing_mode"`
-	Formula     string               `json:"formula,omitempty"`
-	Results     []ParamPricingResult `json:"results,omitempty"`
+	Currency    string                  `json:"currency"`
+	BillingMode string                  `json:"billing_mode"`
+	Formula     string                  `json:"formula,omitempty"`
+	UnitPrices  []ParamPricingUnitPrice `json:"unit_prices,omitempty"`
+	Results     []ParamPricingResult    `json:"results,omitempty"`
 }
+
+type ParamPricingUnitPrice struct {
+	Resolution   string  `json:"resolution"`
+	CnyPerSecond float64 `json:"cny_per_second"`
+}
+
+// DefaultMagi2PricePerSecondCNY is the default retail per-second RMB price for
+// magi-2 (ToAPIs cost ¥0.56/s × 1.5 = ¥0.84/s). Live pricing prefers
+// options.ModelPrice["magi-2"] when configured.
+const DefaultMagi2PricePerSecondCNY = 0.84
 
 type ParamPricingResult struct {
 	SpecKey         string  `json:"spec_key"`
@@ -487,6 +499,24 @@ func fixedImageBasePriceCNY(modelName string) (float64, bool) {
 	return 0, false
 }
 
+func parsePositiveIntValue(value any) (int, bool) {
+	switch typed := value.(type) {
+	case float64:
+		if typed > 0 && math.Trunc(typed) == typed {
+			return int(typed), true
+		}
+	case int:
+		if typed > 0 {
+			return typed, true
+		}
+	case int64:
+		if typed > 0 {
+			return int(typed), true
+		}
+	}
+	return 0, false
+}
+
 func extractDurationOptions(meta *Model) []int {
 	if meta == nil || strings.TrimSpace(meta.ParamsDef) == "" {
 		return nil
@@ -500,33 +530,204 @@ func extractDurationOptions(meta *Model) []int {
 		if key != "duration" {
 			continue
 		}
-		options, _ := item["options"].([]any)
-		out := make([]int, 0, len(options))
-		for _, option := range options {
-			record, ok := option.(map[string]any)
-			if !ok {
-				continue
-			}
-			value, ok := record["value"]
-			if !ok {
-				continue
-			}
-			switch typed := value.(type) {
-			case float64:
-				if typed > 0 && math.Trunc(typed) == typed {
-					out = append(out, int(typed))
+		if options, ok := item["options"].([]any); ok && len(options) > 0 {
+			out := make([]int, 0, len(options))
+			seen := make(map[int]struct{}, len(options))
+			for _, option := range options {
+				var v int
+				var parsed bool
+				if record, ok := option.(map[string]any); ok {
+					if rawVal, exists := record["value"]; exists {
+						v, parsed = parsePositiveIntValue(rawVal)
+					}
+				} else {
+					v, parsed = parsePositiveIntValue(option)
 				}
-			case int:
-				if typed > 0 {
-					out = append(out, typed)
+				if parsed {
+					if _, dup := seen[v]; !dup {
+						seen[v] = struct{}{}
+						out = append(out, v)
+					}
 				}
+			}
+			if len(out) > 0 {
+				return out
 			}
 		}
-		if len(out) > 0 {
-			return out
+		minVal, hasMin := parsePositiveIntValue(item["min"])
+		maxVal, hasMax := parsePositiveIntValue(item["max"])
+		if hasMin && hasMax {
+			if minVal < 1 {
+				minVal = 1
+			}
+			if maxVal > 60 {
+				maxVal = 60
+			}
+			if minVal > maxVal {
+				return nil
+			}
+			stepVal, hasStep := parsePositiveIntValue(item["step"])
+			if !hasStep || stepVal <= 0 {
+				stepVal = 1
+			}
+			out := make([]int, 0, (maxVal-minVal)/stepVal+1)
+			for d := minVal; d <= maxVal; d += stepVal {
+				out = append(out, d)
+			}
+			if len(out) > 0 {
+				return out
+			}
 		}
 	}
 	return nil
+}
+
+func extractDynamicLinearVideoPricingRules(modelName string, meta *Model) []linearVideoPricingRule {
+	if meta == nil || !strings.EqualFold(strings.TrimSpace(meta.Kind), "video") || strings.TrimSpace(meta.ParamsDef) == "" {
+		return nil
+	}
+	var raw []map[string]any
+	if err := json.Unmarshal([]byte(meta.ParamsDef), &raw); err != nil {
+		return nil
+	}
+
+	var billingMeta map[string]any
+	var resolutions []string
+	seenRes := make(map[string]struct{})
+	addRes := func(r string) {
+		normalized := strings.ToLower(strings.TrimSpace(r))
+		if normalized == "" {
+			return
+		}
+		if _, exists := seenRes[normalized]; exists {
+			return
+		}
+		seenRes[normalized] = struct{}{}
+		resolutions = append(resolutions, normalized)
+	}
+
+	for _, item := range raw {
+		key := strings.ToLower(strings.TrimSpace(fmt.Sprint(item["key"])))
+		switch key {
+		case "billing":
+			if md, ok := item["metadata"].(map[string]any); ok {
+				billingMeta = md
+			}
+		case "resolution":
+			if options, ok := item["options"].([]any); ok {
+				for _, opt := range options {
+					switch typed := opt.(type) {
+					case string:
+						addRes(typed)
+					case map[string]any:
+						if v, ok := typed["value"].(string); ok {
+							addRes(v)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if billingMeta == nil {
+		return nil
+	}
+	billingMode := strings.ToLower(strings.TrimSpace(fmt.Sprint(billingMeta["billingMode"])))
+	if billingMode == "" || billingMode == "<nil>" {
+		billingMode = strings.ToLower(strings.TrimSpace(fmt.Sprint(billingMeta["billing_mode"])))
+	}
+	if billingMode != "linear_by_duration_and_resolution" && billingMode != "per_second" {
+		return nil
+	}
+
+	liveModelPrice, hasLiveModelPrice := findCanonicalModelPrice(modelName)
+	rateByRes := make(map[string]float64)
+	if rawMap, ok := billingMeta["cnyPerSecondByResolution"].(map[string]any); ok {
+		for resKey, rawRate := range rawMap {
+			res := strings.ToLower(strings.TrimSpace(resKey))
+			if res == "" {
+				continue
+			}
+			if rate, ok := rawRate.(float64); ok && rate > 0 {
+				rateByRes[res] = rate
+			}
+		}
+	}
+
+	orderedRes := make([]string, 0, len(resolutions)+len(rateByRes))
+	added := make(map[string]struct{})
+	for _, r := range resolutions {
+		if _, ok := rateByRes[r]; ok || (len(rateByRes) == 0 && hasLiveModelPrice && liveModelPrice > 0) {
+			orderedRes = append(orderedRes, r)
+			added[r] = struct{}{}
+		}
+	}
+	extraRes := make([]string, 0, len(rateByRes))
+	for r := range rateByRes {
+		if _, ok := added[r]; !ok {
+			extraRes = append(extraRes, r)
+		}
+	}
+	sort.Strings(extraRes)
+	orderedRes = append(orderedRes, extraRes...)
+
+	if len(orderedRes) == 0 {
+		return nil
+	}
+
+	rules := make([]linearVideoPricingRule, 0, len(orderedRes))
+	for _, res := range orderedRes {
+		rate := rateByRes[res]
+		// For single-resolution linear video models (e.g. magi-2) or when no per-resolution
+		// table is provided, prefer live options.ModelPrice so admin price updates apply automatically.
+		if hasLiveModelPrice && liveModelPrice > 0 && (len(orderedRes) == 1 || rate <= 0) {
+			rate = liveModelPrice
+		}
+		if rate <= 0 {
+			continue
+		}
+		rules = append(rules, linearVideoPricingRule{
+			resolution:   res,
+			cnyPerSecond: rate,
+		})
+	}
+	return rules
+}
+
+func resolveLinearVideoPricingRules(modelName string, meta *Model) ([]linearVideoPricingRule, []int) {
+	canonical := CanonicalModelKey(modelName)
+	if canonical == "magi-2" {
+		rate := DefaultMagi2PricePerSecondCNY
+		if livePrice, ok := findCanonicalModelPrice(modelName); ok && livePrice > 0 {
+			rate = livePrice
+		}
+		durations := extractDurationOptions(meta)
+		if len(durations) == 0 {
+			durations = make([]int, 0, 27)
+			for d := 4; d <= 30; d++ {
+				durations = append(durations, d)
+			}
+		}
+		return []linearVideoPricingRule{{resolution: "1080p", cnyPerSecond: rate}}, durations
+	}
+
+	if rules, ok := linearVideoPricingRules[canonical]; ok && len(rules) > 0 {
+		durations := extractDurationOptions(meta)
+		if len(durations) == 0 {
+			durations = []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+		}
+		return rules, durations
+	}
+
+	if dynamicRules := extractDynamicLinearVideoPricingRules(modelName, meta); len(dynamicRules) > 0 {
+		durations := extractDurationOptions(meta)
+		if len(durations) == 0 {
+			durations = []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+		}
+		return dynamicRules, durations
+	}
+
+	return nil, nil
 }
 
 func buildParamPricing(modelName string, meta *Model) *ParamPricing {
@@ -555,17 +756,18 @@ func buildParamPricing(modelName string, meta *Model) *ParamPricing {
 		}
 	}
 
-	rules, ok := linearVideoPricingRules[CanonicalModelKey(modelName)]
-	if !ok || len(rules) == 0 {
+	rules, durations := resolveLinearVideoPricingRules(modelName, meta)
+	if len(rules) == 0 {
 		return nil
 	}
-	durations := extractDurationOptions(meta)
-	if len(durations) == 0 {
-		durations = []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-	}
 	results := make([]ParamPricingResult, 0, len(durations)*len(rules))
+	unitPrices := make([]ParamPricingUnitPrice, 0, len(rules))
 	formulaLines := make([]string, 0, len(rules))
 	for _, rule := range rules {
+		unitPrices = append(unitPrices, ParamPricingUnitPrice{
+			Resolution:   rule.resolution,
+			CnyPerSecond: rule.cnyPerSecond,
+		})
 		formulaLines = append(formulaLines, fmt.Sprintf("%s: price_cny = duration_seconds * %.2f", rule.resolution, rule.cnyPerSecond))
 		for _, duration := range durations {
 			priceCNY := rule.cnyPerSecond * float64(duration)
@@ -582,6 +784,7 @@ func buildParamPricing(modelName string, meta *Model) *ParamPricing {
 		Currency:    "CNY",
 		BillingMode: "linear_by_duration_and_resolution",
 		Formula:     strings.Join(formulaLines, "; "),
+		UnitPrices:  unitPrices,
 		Results:     results,
 	}
 }
@@ -678,16 +881,12 @@ func updatePricing() {
 	}
 
 	modelGroupsMap := make(map[string]*types.Set[string])
+	canonicalDisplayName := make(map[string]string)
 	canonicalMetaMap := make(map[string]*Model)
 
-	// Pre-bucket every loaded model row by its canonical name so we can pick
-	// an enabled candidate even when the ability points at a disabled name.
-	// Example: APIMart channel exposes ability.Model='kling-v3' (the canonical
-	// name) but the matching row id=7 is the Yunwu mirror (disabled). The
-	// enabled row id=160 has model_name='kling-v3-apimart' which collapses
-	// to the same canonical. Without this lookup we'd bind the disabled row
-	// and skip ParamPricing for the whole canonical model (see the
-	// `if meta.Status != 1 { continue }` guard later in this function).
+	// Pre-bucket every loaded model row by its lowercase canonical name so we can
+	// deduplicate case variants across channels/abilities and pick an enabled
+	// candidate even when an ability points at a disabled/alias name.
 	metaByCanonical := make(map[string][]*Model)
 	for name, m := range metaMap {
 		if m == nil {
@@ -697,24 +896,29 @@ func updatePricing() {
 		if canonical == "" {
 			continue
 		}
-		metaByCanonical[canonical] = append(metaByCanonical[canonical], m)
+		dedupeKey := strings.ToLower(canonical)
+		metaByCanonical[dedupeKey] = append(metaByCanonical[dedupeKey], m)
 	}
-	pickCanonicalMeta := func(canonical, abilityModel string) *Model {
-		candidates := metaByCanonical[canonical]
+	pickCanonicalMeta := func(dedupeKey, canonical, abilityModel string) *Model {
+		candidates := metaByCanonical[dedupeKey]
 		if len(candidates) == 0 {
 			if m, ok := metaMap[abilityModel]; ok {
 				return m
 			}
 			return nil
 		}
-		// Priority order:
-		//   1) enabled row whose model_name == canonical
-		//   2) enabled row whose model_name == ability.Model
-		//   3) any enabled row collapsing to this canonical
-		//   4) disabled fallback whose model_name == canonical (back-compat)
-		//   5) any row collapsing to this canonical
+		// Priority order (deterministic across map iteration order):
+		//   1) enabled row whose model_name == dedupeKey (exact lowercase canonical)
+		//   2) enabled row whose model_name == canonical (exact case)
+		//   3) enabled row whose model_name matches canonical (case-insensitive)
+		//   4) enabled row whose model_name matches ability.Model
+		//   5) any enabled row collapsing to this canonical
+		//   6) disabled fallback whose model_name matches canonical
+		//   7) any row collapsing to this canonical
 		var (
+			enabledLower   *Model
 			enabledExact   *Model
+			enabledFold    *Model
 			enabledAbility *Model
 			enabledAny     *Model
 			disabledExact  *Model
@@ -725,24 +929,34 @@ func updatePricing() {
 				if enabledAny == nil {
 					enabledAny = m
 				}
+				if m.ModelName == dedupeKey && enabledLower == nil {
+					enabledLower = m
+				}
 				if m.ModelName == canonical && enabledExact == nil {
 					enabledExact = m
 				}
-				if m.ModelName == abilityModel && enabledAbility == nil {
+				if strings.EqualFold(m.ModelName, canonical) && enabledFold == nil {
+					enabledFold = m
+				}
+				if strings.EqualFold(m.ModelName, abilityModel) && enabledAbility == nil {
 					enabledAbility = m
 				}
 			} else {
 				if disabledAny == nil {
 					disabledAny = m
 				}
-				if m.ModelName == canonical && disabledExact == nil {
+				if strings.EqualFold(m.ModelName, canonical) && disabledExact == nil {
 					disabledExact = m
 				}
 			}
 		}
 		switch {
+		case enabledLower != nil:
+			return enabledLower
 		case enabledExact != nil:
 			return enabledExact
+		case enabledFold != nil:
+			return enabledFold
 		case enabledAbility != nil:
 			return enabledAbility
 		case enabledAny != nil:
@@ -759,15 +973,23 @@ func updatePricing() {
 		if canonicalModel == "" {
 			continue
 		}
-		groups, ok := modelGroupsMap[canonicalModel]
+		dedupeKey := strings.ToLower(canonicalModel)
+		groups, ok := modelGroupsMap[dedupeKey]
 		if !ok {
 			groups = types.NewSet[string]()
-			modelGroupsMap[canonicalModel] = groups
+			modelGroupsMap[dedupeKey] = groups
+			canonicalDisplayName[dedupeKey] = canonicalModel
+		} else if canonicalModel == dedupeKey && canonicalDisplayName[dedupeKey] != dedupeKey {
+			// Prefer canonical lowercase casing when mixed-case duplicates exist across channels.
+			canonicalDisplayName[dedupeKey] = canonicalModel
 		}
 		groups.Add(ability.Group)
-		if _, exists := canonicalMetaMap[canonicalModel]; !exists {
-			if meta := pickCanonicalMeta(canonicalModel, ability.Model); meta != nil {
-				canonicalMetaMap[canonicalModel] = meta
+		if _, exists := canonicalMetaMap[dedupeKey]; !exists {
+			if meta := pickCanonicalMeta(dedupeKey, canonicalModel, ability.Model); meta != nil {
+				canonicalMetaMap[dedupeKey] = meta
+				if metaCanonical := CanonicalModelKey(meta.ModelName); metaCanonical != "" && strings.EqualFold(metaCanonical, dedupeKey) {
+					canonicalDisplayName[dedupeKey] = metaCanonical
+				}
 			}
 		}
 	}
@@ -781,18 +1003,27 @@ func updatePricing() {
 		if canonicalModel == "" {
 			continue
 		}
-		endpoints := modelSupportEndpointsStr[canonicalModel]
-		channelTypes := common.GetEndpointTypesByChannelType(ability.ChannelType, canonicalModel)
+		dedupeKey := strings.ToLower(canonicalModel)
+		displayModel := canonicalDisplayName[dedupeKey]
+		if displayModel == "" {
+			displayModel = canonicalModel
+		}
+		endpoints := modelSupportEndpointsStr[displayModel]
+		channelTypes := common.GetEndpointTypesByChannelType(ability.ChannelType, displayModel)
 		for _, channelType := range channelTypes {
 			if !common.StringsContains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))
 			}
 		}
-		modelSupportEndpointsStr[canonicalModel] = endpoints
+		modelSupportEndpointsStr[displayModel] = endpoints
 	}
 
 	// 再补充模型自定义端点：若配置有效则替换默认端点，不做合并
-	for modelName, meta := range canonicalMetaMap {
+	for dedupeKey, meta := range canonicalMetaMap {
+		displayModel := canonicalDisplayName[dedupeKey]
+		if displayModel == "" {
+			displayModel = CanonicalModelKey(meta.ModelName)
+		}
 		if strings.TrimSpace(meta.Endpoints) == "" {
 			continue
 		}
@@ -808,7 +1039,7 @@ func updatePricing() {
 				}
 			}
 			if len(endpoints) > 0 {
-				modelSupportEndpointsStr[modelName] = endpoints
+				modelSupportEndpointsStr[displayModel] = endpoints
 			}
 		}
 	}
@@ -863,7 +1094,11 @@ func updatePricing() {
 	}
 
 	pricingMap = make([]Pricing, 0)
-	for model, groups := range modelGroupsMap {
+	for dedupeKey, groups := range modelGroupsMap {
+		model := canonicalDisplayName[dedupeKey]
+		if model == "" {
+			model = dedupeKey
+		}
 		pricing := Pricing{
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
@@ -871,7 +1106,7 @@ func updatePricing() {
 		}
 
 		// 补充模型元数据（描述、标签、供应商、状态）
-		if meta, ok := canonicalMetaMap[model]; ok {
+		if meta, ok := canonicalMetaMap[dedupeKey]; ok {
 			// 若模型被禁用(status!=1)，则直接跳过，不返回给前端
 			if meta.Status != 1 {
 				continue

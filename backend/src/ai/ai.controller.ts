@@ -1799,6 +1799,9 @@ export class AiController {
     if (dto.provider === 'hailuo' || normalizedManagedModelKey === 'hailuo-h3') {
       return 'hailuo-video';
     }
+    if (dto.provider === 'new-api') {
+      return 'new-api-video';
+    }
 
     // kling-o3(Omni) 计费一律走 kling-o3-video，不受其路由用的 klingModel 影响。
     // Omni 节点为让 new-api 路由到 kling-v3-omni 固定带 klingModel='kling-v3-0'，
@@ -6149,6 +6152,41 @@ export class AiController {
   async generateVideoProvider(@Body() dto: VideoProviderRequestDto, @Req() req: any) {
     const userId = this.getUserId(req);
     const effectiveDto: VideoProviderRequestDto = { ...dto };
+    let dynamicVideoQuote: Awaited<
+      ReturnType<VideoProviderService['quoteDynamicVideoModelCredits']>
+    > = null;
+    if (effectiveDto.provider === 'new-api') {
+      const requestedModelKey = String(effectiveDto.managedModelKey || '').trim();
+      if (!requestedModelKey) {
+        throw new BadRequestException('缺少动态视频模型标识 managedModelKey');
+      }
+      dynamicVideoQuote = await this.videoProviderService.quoteDynamicVideoModelCredits(
+        requestedModelKey,
+        {
+          duration: effectiveDto.duration,
+          resolution: effectiveDto.resolution,
+          container: 'all',
+        },
+      );
+      if (!dynamicVideoQuote) {
+        dynamicVideoQuote = await this.videoProviderService.quoteDynamicVideoModelCredits(
+          requestedModelKey,
+          {
+            duration: effectiveDto.duration,
+            resolution: effectiveDto.resolution,
+            container: 'all',
+            refresh: true,
+          },
+        );
+      }
+      if (!dynamicVideoQuote) {
+        throw new BadRequestException(`视频模型 ${requestedModelKey} 当前未启用或不可用`);
+      }
+      effectiveDto.managedModelKey = dynamicVideoQuote.model.key;
+      effectiveDto.channelTier = undefined;
+      effectiveDto.vendorKey = 'new-api';
+      effectiveDto.platformKey = 'new-api';
+    }
     this.normalizeSeedanceModelAlias(effectiveDto);
     // Old chat clients and saved nodes must not bypass the admin 1.5 switch.
     if (effectiveDto.provider === 'doubao' && !this.isSeedance20Model(effectiveDto.seedanceModel)) {
@@ -6311,6 +6349,36 @@ export class AiController {
           model: effectiveDto.managedModelKey || 'hailuo-h3',
           balanceGuardCredits: 4620,
           balanceGuardLabel: 'Hailuo H3 单次最多可能消耗',
+          deferSettlement: true,
+        },
+      );
+    }
+    if (effectiveDto.provider === 'new-api') {
+      const modelKey = dynamicVideoQuote!.model.key;
+      const balanceGuardCredits = Math.max(1, dynamicVideoQuote!.credits);
+      return this.withCreditsFromGateway(
+        req,
+        'new-api-video' as ServiceType,
+        async () => {
+          const generated = await this.videoProviderService.generateVideo(effectiveDto);
+          const consumedCredits = Number((generated as any)?.execution?.consumedCredits);
+          const { execution: _execution, ...publicResult } = generated as any;
+          return {
+            result: { ...publicResult, apiUsageId: null },
+            consumedCredits,
+            billingMetadata: {
+              pricingSource: 'new-api',
+              modelKey,
+              managedModelKey: modelKey,
+            },
+          };
+        },
+        idempotencyKey ? { ...requestParams, idempotencyKey } : requestParams,
+        {
+          provider: 'new-api',
+          model: modelKey,
+          balanceGuardCredits,
+          balanceGuardLabel: `${dynamicVideoQuote!.model.label} 预计消耗`,
           deferSettlement: true,
         },
       );
@@ -6702,7 +6770,7 @@ export class AiController {
    */
   @Get('video-task/:provider/:taskId')
   async queryVideoTask(
-    @Param('provider') provider: 'wan2.7' | 'kling' | 'kling-2.6' | 'kling-o3' | 'vidu' | 'viduq3-pro' | 'doubao' | 'hailuo',
+    @Param('provider') provider: 'wan2.7' | 'kling' | 'kling-2.6' | 'kling-o3' | 'vidu' | 'viduq3-pro' | 'doubao' | 'hailuo' | 'new-api',
     @Param('taskId') taskId: string,
     @Req() req: any,
   ) {
@@ -6734,7 +6802,8 @@ export class AiController {
       taskId = usage.taskId;
     }
 
-    if (requestUserId && provider === 'doubao' && taskId.startsWith('newapi:')) {
+    const isGatewayTaskId = taskId.startsWith('newapi:') || taskId.startsWith('newapivod:');
+    if (requestUserId && isGatewayTaskId) {
       const storedResult = await this.newApiVideoTaskReconciliation.getStoredResultForTask(
         requestUserId,
         taskId,
@@ -6748,7 +6817,7 @@ export class AiController {
       await this.videoProviderService.queryTask(provider, taskId),
     );
 
-    if (requestUserId && provider === 'doubao' && taskId.startsWith('newapi:')) {
+    if (requestUserId && isGatewayTaskId) {
       await this.newApiVideoTaskReconciliation.settleFromQuery({
         userId: requestUserId,
         apiUsageId: taskUsageApiId,
@@ -7446,6 +7515,18 @@ export class AiController {
   async getVeoModels(): Promise<VeoModelsResponseDto[]> {
     this.logger.log('📋 VEO models list requested');
     return this.veoVideoService.getAvailableModels();
+  }
+
+  /** 动态视频模型目录（new-api 唯一数据源，支持容器过滤与强制刷新）。 */
+  @Get('video-providers/models')
+  async getDynamicVideoModels(
+    @Query('container') container?: string,
+    @Query('refresh') refresh?: string,
+  ): Promise<any> {
+    return this.videoProviderService.getDynamicVideoModelCatalog({
+      container: container || 'seedance',
+      refresh: refresh === 'true' || refresh === '1',
+    });
   }
 
   /** Hailuo 节点能力与价格目录；new-api 是唯一数据源。 */

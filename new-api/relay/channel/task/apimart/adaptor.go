@@ -19,6 +19,7 @@ import (
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
@@ -105,6 +106,24 @@ func (a *TaskAdaptor) EstimateBillingChecked(c *gin.Context, info *relaycommon.R
 		return map[string]float64{
 			"gemini_omni_flash_spec": priceYuan / geminiOmniFlashBaseRetailPriceYuan,
 		}, nil
+	}
+	if isMagi2Model(upstreamModel) || isMagi2Model(info.OriginModelName) {
+		payload, magiErr := buildMagi2Payload(&req)
+		if magiErr != nil {
+			return nil, service.TaskErrorWrapperLocal(magiErr, "invalid_magi_2_spec", http.StatusBadRequest)
+		}
+		pricePerSecond := model.DefaultMagi2PricePerSecondCNY
+		if p, ok := ratio_setting.GetModelPrice(info.OriginModelName, false); ok && p > 0 {
+			pricePerSecond = p
+		} else if p, ok := ratio_setting.GetModelPrice("magi-2", false); ok && p > 0 {
+			pricePerSecond = p
+		}
+		consumedCredits := int(math.Ceil(float64(payload.Duration)*pricePerSecond*100.0 - 1e-9))
+		if consumedCredits < 1 {
+			consumedCredits = 1
+		}
+		c.Header("X-NewApi-Consumed-Credits", fmt.Sprintf("%d", consumedCredits))
+		return map[string]float64{"seconds": float64(payload.Duration)}, nil
 	}
 	if !isSeedance2BillingModel(upstreamModel) && !isSeedance2BillingModel(info.OriginModelName) {
 		return nil, nil

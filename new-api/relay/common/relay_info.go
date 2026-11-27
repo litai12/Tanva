@@ -676,21 +676,23 @@ type TaskRelayInfo struct {
 }
 
 type TaskSubmitReq struct {
-	Prompt          string   `json:"prompt"`
-	Model           string   `json:"model,omitempty"`
-	Mode            string   `json:"mode,omitempty"`
-	Image           string   `json:"image,omitempty"`
-	Images          []string `json:"images,omitempty"`
-	Urls            []string `json:"urls,omitempty"`
-	ReferenceImages []string `json:"referenceImages,omitempty"`
+	Prompt              string   `json:"prompt"`
+	Model               string   `json:"model,omitempty"`
+	Mode                string   `json:"mode,omitempty"`
+	VideoGenerationMode string   `json:"video_generation_mode,omitempty"`
+	Image               string   `json:"image,omitempty"`
+	Images              []string `json:"images,omitempty"`
+	ImageUrls           []string `json:"image_urls,omitempty"`
+	Urls                []string `json:"urls,omitempty"`
+	ReferenceImages     []string `json:"referenceImages,omitempty"`
 	// ReferenceVideos carries source/reference video URLs (e.g. Seedance 2.0 视频参考 /
 	// 换主体). The doubao adaptor emits each as a video_url content item with
 	// role="reference_video". Kept as a typed top-level field because TaskSubmitReq
 	// otherwise drops unknown top-level keys (callers previously had to smuggle videos
 	// through metadata.content).
 	ReferenceVideos []string `json:"reference_videos,omitempty"`
-	// ReferenceAudios carries Seedance 2 reference-audio URLs. The doubao adaptor
-	// emits each as an audio_url content item with role="reference_audio".
+	VideoUrls       []string `json:"video_urls,omitempty"`
+	// ReferenceAudios carries Seedance 2 / Magi-2 reference-audio URLs.
 	// Keeping this typed prevents the generic task parser from dropping audio_urls.
 	ReferenceAudios []string `json:"audio_urls,omitempty"`
 	// VideoWithRoles is the provider-neutral representation of role-tagged video
@@ -698,13 +700,16 @@ type TaskSubmitReq struct {
 	// field; keeping it typed prevents the generic task parser from dropping it.
 	VideoWithRoles []TaskMediaWithRole `json:"video_with_roles,omitempty"`
 	// LastFrame is the tail keyframe for first/last-frame (首尾帧) generation. It is
-	// kept OUT of the Images merge in normalizeTaskSubmitReq so the doubao adaptor can
-	// emit it with role="last_frame" instead of folding it into the reference_image set.
-	LastFrame   string `json:"lastFrame,omitempty"`
-	Size        string `json:"size,omitempty"`
-	Resolution  string `json:"resolution,omitempty"`
-	AspectRatio string `json:"aspect_ratio,omitempty"`
-	Duration    int    `json:"duration,omitempty"`
+	// kept OUT of the Images merge in normalizeTaskSubmitReq so adaptors can
+	// emit it as last_frame / last_frame_url instead of folding it into the image set.
+	LastFrame     string `json:"lastFrame,omitempty"`
+	LastFrameURL  string `json:"last_frame_url,omitempty"`
+	Size          string `json:"size,omitempty"`
+	Resolution    string `json:"resolution,omitempty"`
+	AspectRatio   string `json:"aspect_ratio,omitempty"`
+	Duration      int    `json:"duration,omitempty"`
+	GenerateAudio *bool  `json:"generate_audio,omitempty"`
+	Seed          *int64 `json:"seed,omitempty"`
 	// OmniReferenceTaskType guides Seedance 2.5 omni-reference classification.
 	// It is only a hint: Ark still checks whether the prompt semantics match.
 	OmniReferenceTaskType string                 `json:"omni_reference_task_type,omitempty"`
@@ -739,7 +744,10 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 		Duration             json.RawMessage `json:"duration,omitempty"`
 		ReferenceImagesSnake json.RawMessage `json:"reference_images,omitempty"`
 		ReferenceVideosCamel json.RawMessage `json:"referenceVideos,omitempty"`
+		AudioUrlsCamel       json.RawMessage `json:"audioUrls,omitempty"`
 		AspectRatioCamel     json.RawMessage `json:"aspectRatio,omitempty"`
+		GenerateAudioCamel   json.RawMessage `json:"generateAudio,omitempty"`
+		VideoModeCamel       json.RawMessage `json:"videoMode,omitempty"`
 		*Alias
 	}{
 		Alias: (*Alias)(t),
@@ -769,13 +777,12 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 			var metadataObj map[string]interface{}
 			if err := common.Unmarshal([]byte(metadataStr), &metadataObj); err == nil {
 				t.Metadata = metadataObj
-				return nil
 			}
-		}
-
-		var metadataObj map[string]interface{}
-		if err := common.Unmarshal(aux.Metadata, &metadataObj); err == nil {
-			t.Metadata = metadataObj
+		} else {
+			var metadataObj map[string]interface{}
+			if err := common.Unmarshal(aux.Metadata, &metadataObj); err == nil {
+				t.Metadata = metadataObj
+			}
 		}
 	}
 
@@ -801,10 +808,31 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 		}
 	}
 
+	if len(t.ReferenceAudios) == 0 && len(aux.AudioUrlsCamel) > 0 {
+		var values []string
+		if err := common.Unmarshal(aux.AudioUrlsCamel, &values); err == nil {
+			t.ReferenceAudios = values
+		}
+	}
+
 	if strings.TrimSpace(t.AspectRatio) == "" && len(aux.AspectRatioCamel) > 0 {
 		var value string
 		if err := common.Unmarshal(aux.AspectRatioCamel, &value); err == nil {
 			t.AspectRatio = value
+		}
+	}
+
+	if t.GenerateAudio == nil && len(aux.GenerateAudioCamel) > 0 {
+		var value bool
+		if err := common.Unmarshal(aux.GenerateAudioCamel, &value); err == nil {
+			t.GenerateAudio = &value
+		}
+	}
+
+	if strings.TrimSpace(t.Mode) == "" && strings.TrimSpace(t.VideoGenerationMode) == "" && len(aux.VideoModeCamel) > 0 {
+		var value string
+		if err := common.Unmarshal(aux.VideoModeCamel, &value); err == nil {
+			t.Mode = value
 		}
 	}
 

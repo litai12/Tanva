@@ -31,7 +31,33 @@ import {
   normalizeViduModelValue,
   type ViduModelValue,
 } from "@/services/videoProviderParams";
-import { getHailuoModelCatalog, type HailuoModelCatalog } from "@/services/videoProviderAPI";
+import {
+  getCachedDynamicVideoModelCatalog,
+  getDynamicVideoModelCatalog,
+  getHailuoModelCatalog,
+  type DynamicVideoModelCatalog,
+  type DynamicVideoModelSpec,
+  type HailuoModelCatalog,
+} from "@/services/videoProviderAPI";
+import {
+  buildDynamicConstraintTips,
+  dedupeDynamicVideoModels,
+  findDynamicCatalogModel,
+  getDynamicHandleLabel,
+  isNativeSeedanceModelValue,
+  isSeedance20FamilyModelValue,
+  normalizeSeedanceContainerModel,
+  resolveDynamicAspectOptions,
+  resolveDynamicCredits,
+  resolveDynamicDefaults,
+  resolveDynamicDurationOptions,
+  resolveDynamicModeHandleSpec,
+  resolveDynamicModeOptions,
+  resolveDynamicModeValue,
+  resolveDynamicResolutionOptions,
+  supportsDynamicAudioToggle,
+  type NativeSeedanceModel,
+} from "@/services/dynamicVideoModelCatalog";
 import {
   isSeedance25AdaptiveRatioMode,
   resolveSeedance25OmniReferenceTaskType,
@@ -45,16 +71,18 @@ import {
   sanitizeVideoVendorKey,
 } from "../managedRoutePricing";
 
-export type VideoProvider = "kling" | "kling-2.6" | "kling-o3" | "vidu" | "viduq3-pro" | "doubao" | "hailuo" | "wan30";
+export type VideoProvider =
+  | "kling"
+  | "kling-2.6"
+  | "kling-o3"
+  | "vidu"
+  | "viduq3-pro"
+  | "doubao"
+  | "hailuo"
+  | "wan30"
+  | "new-api";
 type ViduModel = ViduModelValue;
-type SeedanceModel =
-  | "seedance-1.5-pro"
-  | "seedance-2.0"
-  | "seedance-2.5"
-  | "seedance-2.0-fast"
-  | "seed-2.0-pro"
-  | "seed-2.0-lite"
-  | "seed-2.0-mini";
+type SeedanceModel = NativeSeedanceModel | (string & {});
 type Seedance20Mode =
   | "reference_images"
   | "start_end"
@@ -64,7 +92,7 @@ type Seedance20Mode =
   | "video_extend"
   | "video_reference";
 type Seedance15Mode = "text" | "image" | "start_end";
-type SeedanceMode = Seedance20Mode | Seedance15Mode;
+type SeedanceMode = Seedance20Mode | Seedance15Mode | (string & {});
 type SeedFamily = "seedance" | "seed2";
 type VodCapabilityMetadata = {
   label?: string;
@@ -104,6 +132,7 @@ type Props = {
     klingModel?: "kling-v2-1" | "kling-v2-6" | "kling-v3-0";
     viduModel?: ViduModel;
     seedanceModel?: SeedanceModel;
+    dynamicModelSpec?: DynamicVideoModelSpec;
     hailuoModel?: "h3";
     hailuoMode?: HailuoMode;
     hailuoModelSpec?: HailuoModelCatalog["models"][number];
@@ -229,12 +258,21 @@ const PROVIDER_CONFIG: Record<VideoProvider, { name: string; zh: string }> = {
   doubao: { name: "Seedance", zh: "Seedance" },
   hailuo: { name: "Hailuo", zh: "海螺 Hailuo" },
   wan30: { name: "Wan3.0", zh: "Wan3.0" },
+  "new-api": { name: "Seedance", zh: "Seedance" },
 };
 
 const resolveVideoServiceType = (
   provider: VideoProvider,
   data: Props["data"]
 ): string => {
+  if (
+    provider === "new-api" ||
+    (provider === "doubao" &&
+      Boolean(data.seedanceModel) &&
+      !isNativeSeedanceModelValue(data.seedanceModel))
+  ) {
+    return "new-api-video";
+  }
   const klingModel = String(data.klingModel || "").trim().toLowerCase();
   if (
     (provider === "kling" || provider === "kling-2.6" || provider === "kling-o3") &&
@@ -257,7 +295,10 @@ const resolvePreviewVideoBillingModel = (
   if (provider === "vidu" || provider === "viduq3-pro") {
     return viduModelVariant || data.viduModel || provider;
   }
-  if (provider === "doubao") {
+  if (provider === "doubao" || provider === "new-api") {
+    if (data.seedanceModel && !isNativeSeedanceModelValue(data.seedanceModel)) {
+      return data.managedModelKey || normalizeSeedanceContainerModel(data.seedanceModel);
+    }
     return data.seedanceModel || provider;
   }
   if (provider === "hailuo") return data.hailuoModel || "h3";
@@ -346,59 +387,11 @@ const SEEDANCE20_MODE_VALUES: Seedance20Mode[] = [
 ];
 const SEEDANCE15_MODE_VALUES: Seedance15Mode[] = ["text", "image", "start_end"];
 
-const normalizeSeedanceModelValue = (value: unknown): SeedanceModel => {
-  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (
-    normalized === "seedance-2.5" ||
-    normalized === "seedance-2-5" ||
-    normalized === "doubao-seedance-2-5" ||
-    normalized === "doubao-seedance-2-5-260628" ||
-    normalized === "doubao-seedance-2.5" ||
-    normalized === "2.5"
-  ) {
-    return "seedance-2.5";
-  }
-  if (
-    normalized === "seed-2.0-pro" ||
-    normalized === "seedance-2.0-pro" ||
-    normalized === "seed-2-0-pro" ||
-    normalized === "2.0-pro"
-  ) {
-    return "seed-2.0-pro";
-  }
-  if (
-    normalized === "seed-2.0-lite" ||
-    normalized === "seedance-2.0-lite" ||
-    normalized === "seed-2-0-lite" ||
-    normalized === "2.0-lite"
-  ) {
-    return "seed-2.0-lite";
-  }
-  if (
-    normalized === "seed-2.0-mini" ||
-    normalized === "seedance-2.0-mini" ||
-    normalized === "seed-2-0-mini" ||
-    normalized === "2.0-mini"
-  ) {
-    return "seed-2.0-mini";
-  }
-  if (
-    normalized === "seedance-2.0-fast" ||
-    normalized === "seed-2.0-fast" ||
-    normalized === "2.0-fast"
-  ) {
-    return "seedance-2.0-fast";
-  }
-  if (normalized === "seedance-2.0" || normalized === "2.0") {
-    return "seedance-2.0";
-  }
-  return "seedance-1.5-pro";
-};
+const normalizeSeedanceModelValue = (value: unknown): SeedanceModel =>
+  normalizeSeedanceContainerModel(value);
 
-const isSeedance20ModelValue = (value: unknown): boolean => {
-  const normalized = normalizeSeedanceModelValue(value);
-  return normalized !== "seedance-1.5-pro";
-};
+const isSeedance20ModelValue = (value: unknown): boolean =>
+  isSeedance20FamilyModelValue(value);
 
 const isSeedance20ModeValue = (value: unknown): value is Seedance20Mode =>
   typeof value === "string" && SEEDANCE20_MODE_VALUES.includes(value as Seedance20Mode);
@@ -791,7 +784,167 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       window.dispatchEvent(new CustomEvent("flow:updateNodeData", { detail: { id, patch } }));
     }
   }, [data.aspectRatio, data.clipDuration, data.generateAudio, data.hailuoMode, data.hailuoModelSpec, data.resolution, hailuoCatalogModel, hailuoParam, id, provider]);
+  const seedFamily: SeedFamily =
+    (typeof data.seedFamily === "string" && data.seedFamily.trim().toLowerCase() === "seed2") ||
+    data.nodeConfigKey === "seedVideo"
+      ? "seed2"
+      : "seedance";
+  const isSeedanceModel = provider === "doubao" || provider === "new-api";
+  const isSeed2FamilyNode = isSeedanceModel && seedFamily === "seed2";
+  const isHailuoModel = provider === "hailuo";
+  const [dynamicVideoCatalog, setDynamicVideoCatalog] =
+    React.useState<DynamicVideoModelCatalog | null>(() =>
+      isSeedanceModel && !isSeed2FamilyNode
+        ? getCachedDynamicVideoModelCatalog("seedance")
+        : null
+    );
+  const [dynamicVideoCatalogError, setDynamicVideoCatalogError] =
+    React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!isSeedanceModel || isSeed2FamilyNode) return;
+    let active = true;
+    getDynamicVideoModelCatalog("seedance")
+      .then((catalog) => {
+        if (active) {
+          setDynamicVideoCatalog(catalog);
+          setDynamicVideoCatalogError(null);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setDynamicVideoCatalogError(
+            error instanceof Error ? error.message : "动态视频模型规格加载失败"
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [isSeed2FamilyNode, isSeedanceModel]);
+  const dynamicCatalogModels = React.useMemo(
+    () => dedupeDynamicVideoModels(dynamicVideoCatalog?.models),
+    [dynamicVideoCatalog]
+  );
   const seedanceModel: SeedanceModel = normalizeSeedanceModelValue(data.seedanceModel);
+  const isNativeSeedanceModel = isSeedanceModel && isNativeSeedanceModelValue(seedanceModel);
+  const isDynamicSeedanceModel = isSeedanceModel && !isNativeSeedanceModel;
+  const activeDynamicModel = React.useMemo(
+    () =>
+      isDynamicSeedanceModel
+        ? findDynamicCatalogModel(dynamicCatalogModels, seedanceModel, data.dynamicModelSpec)
+        : undefined,
+    [data.dynamicModelSpec, dynamicCatalogModels, isDynamicSeedanceModel, seedanceModel]
+  );
+  const dynamicModelOffline =
+    isDynamicSeedanceModel &&
+    dynamicVideoCatalog !== null &&
+    !dynamicCatalogModels.some(
+      (model) =>
+        model.key.trim().toLowerCase() === seedanceModel.trim().toLowerCase() ||
+        model.value.trim().toLowerCase() === seedanceModel.trim().toLowerCase()
+    );
+  const dynamicModeOptions = React.useMemo(
+    () => (isDynamicSeedanceModel ? resolveDynamicModeOptions(activeDynamicModel) : []),
+    [activeDynamicModel, isDynamicSeedanceModel]
+  );
+  const dynamicMode = React.useMemo(
+    () =>
+      isDynamicSeedanceModel
+        ? resolveDynamicModeValue(activeDynamicModel, data.seedanceMode)
+        : "",
+    [activeDynamicModel, data.seedanceMode, isDynamicSeedanceModel]
+  );
+  const dynamicHandleSpec = React.useMemo(
+    () =>
+      isDynamicSeedanceModel
+        ? resolveDynamicModeHandleSpec(activeDynamicModel, dynamicMode)
+        : null,
+    [activeDynamicModel, dynamicMode, isDynamicSeedanceModel]
+  );
+  const dynamicAudioSupport = React.useMemo(
+    () =>
+      isDynamicSeedanceModel
+        ? supportsDynamicAudioToggle(activeDynamicModel)
+        : { supported: false, defaultValue: false },
+    [activeDynamicModel, isDynamicSeedanceModel]
+  );
+  const dynamicGenerateAudio =
+    dynamicAudioSupport.supported
+      ? typeof data.generateAudio === "boolean"
+        ? data.generateAudio
+        : dynamicAudioSupport.defaultValue
+      : false;
+  React.useEffect(() => {
+    if (!isDynamicSeedanceModel || !activeDynamicModel) return;
+    const defaults = resolveDynamicDefaults(activeDynamicModel, {
+      mode: data.seedanceMode,
+      clipDuration: data.clipDuration,
+      resolution: data.resolution,
+      aspectRatio: data.aspectRatio,
+      generateAudio: data.generateAudio,
+    });
+    const patch: Record<string, unknown> = {};
+    if (
+      JSON.stringify(data.dynamicModelSpec || null) !==
+      JSON.stringify(activeDynamicModel)
+    ) {
+      patch.dynamicModelSpec = activeDynamicModel;
+    }
+    if (data.managedModelKey !== activeDynamicModel.key) {
+      patch.managedModelKey = activeDynamicModel.key;
+    }
+    if (data.vendorKey !== "new_api") patch.vendorKey = "new_api";
+    if (data.platformKey !== "new_api") patch.platformKey = "new_api";
+    if (data.channelTier !== "default") patch.channelTier = "default";
+    if (data.channelSelectionExplicit !== true) patch.channelSelectionExplicit = true;
+    if (defaults.mode !== undefined && data.seedanceMode !== defaults.mode) {
+      patch.seedanceMode = defaults.mode;
+    }
+    if (
+      defaults.clipDuration !== undefined &&
+      data.clipDuration !== defaults.clipDuration
+    ) {
+      patch.clipDuration = defaults.clipDuration;
+    }
+    if (
+      defaults.resolution !== undefined &&
+      data.resolution !== defaults.resolution
+    ) {
+      patch.resolution = defaults.resolution;
+    }
+    if (
+      defaults.aspectRatio !== undefined &&
+      data.aspectRatio !== defaults.aspectRatio
+    ) {
+      patch.aspectRatio = defaults.aspectRatio;
+    }
+    if (
+      defaults.generateAudio !== undefined &&
+      typeof data.generateAudio !== "boolean"
+    ) {
+      patch.generateAudio = defaults.generateAudio;
+    }
+    if (Object.keys(patch).length > 0) {
+      window.dispatchEvent(
+        new CustomEvent("flow:updateNodeData", { detail: { id, patch } })
+      );
+    }
+  }, [
+    activeDynamicModel,
+    data.aspectRatio,
+    data.channelSelectionExplicit,
+    data.channelTier,
+    data.clipDuration,
+    data.dynamicModelSpec,
+    data.generateAudio,
+    data.managedModelKey,
+    data.platformKey,
+    data.resolution,
+    data.seedanceMode,
+    data.vendorKey,
+    id,
+    isDynamicSeedanceModel,
+  ]);
   const rawNodeConfigMetadata =
     data.nodeConfigMetadata && typeof data.nodeConfigMetadata === "object"
       ? (data.nodeConfigMetadata as Record<string, any>)
@@ -804,6 +957,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const sanitizedVendorKey = React.useMemo(
     () => {
       if (provider === "wan30") return "new_api";
+      if (isDynamicSeedanceModel) return "new_api";
       // Seedance 2.5 is currently available only through the official Ark
       // default route. Ignore a stale Tencent/VIP selection from older nodes.
       if (provider === "doubao" && seedanceModel === "seedance-2.5") {
@@ -825,6 +979,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       data.channelSelectionExplicit,
       data.channelTier,
       data.vendorKey,
+      isDynamicSeedanceModel,
       provider,
       seedanceModel,
       nodeConfigMetadata,
@@ -836,15 +991,17 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   );
   const visibleManagedRouteOptions = React.useMemo(
     () =>
-      (managedRoutesMetadata?.vendors ?? []).filter(
-        (route) =>
-          !(
-            provider === "doubao" &&
-            seedanceModel === "seedance-2.5" &&
-            (route.vendorKey === "tencent_vod" || route.vendorKey === "tengxun")
-          )
-      ),
-    [managedRoutesMetadata, provider, seedanceModel]
+      isDynamicSeedanceModel
+        ? []
+        : (managedRoutesMetadata?.vendors ?? []).filter(
+            (route) =>
+              !(
+                provider === "doubao" &&
+                seedanceModel === "seedance-2.5" &&
+                (route.vendorKey === "tencent_vod" || route.vendorKey === "tengxun")
+              )
+          ),
+    [isDynamicSeedanceModel, managedRoutesMetadata, provider, seedanceModel]
   );
   const selectedManagedRoute = React.useMemo(
     () => getManagedRouteOption(nodeConfigMetadata, sanitizedVendorKey),
@@ -858,19 +1015,11 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const viduModel: ViduModel = normalizeViduModelValue(
     data.viduModel || (provider === "viduq3-pro" ? "q3" : "q2")
   );
-  const isSeedanceModel = provider === "doubao";
-  const isHailuoModel = provider === "hailuo";
   const hailuoMode: HailuoMode =
     data.hailuoMode === "text" || data.hailuoMode === "first_frame" ||
     data.hailuoMode === "start_end" || data.hailuoMode === "reference"
       ? data.hailuoMode
       : "reference";
-  const seedFamily: SeedFamily =
-    (typeof data.seedFamily === "string" && data.seedFamily.trim().toLowerCase() === "seed2") ||
-    data.nodeConfigKey === "seedVideo"
-      ? "seed2"
-      : "seedance";
-  const isSeed2FamilyNode = isSeedanceModel && seedFamily === "seed2";
   const seedance2AccessEnabled = data.seedance2AccessEnabled === true;
   const seedance2AccessResolved = data.seedance2AccessResolved === true;
   const seedance20RestrictedForCurrentUser =
@@ -880,7 +1029,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       seedance20RestrictedForCurrentUser && isSeedance20ModelValue(value),
     [seedance20RestrictedForCurrentUser]
   );
-  const isSeedance20Model = isSeedanceModel && isSeedance20ModelValue(seedanceModel);
+  const isSeedance20Model = isNativeSeedanceModel && isSeedance20ModelValue(seedanceModel);
   const seedance20SupportedModes = React.useMemo(
     () => getSeedance20SupportedModes(seedanceModel),
     [seedanceModel]
@@ -929,16 +1078,21 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const seedanceMode: SeedanceMode = inferredSeedanceMode;
   const seedanceModeSpec = React.useMemo(
     () =>
-      !isSeedanceModel
+      !isNativeSeedanceModel
         ? null
         : isSeedance20Model
         ? getSeedance20ModeSpec(seedanceMode as Seedance20Mode, seedanceModel)
         : getSeedance15ModeSpec(seedanceMode as Seedance15Mode),
-    [isSeedance20Model, isSeedanceModel, seedanceMode, seedanceModel]
+    [isNativeSeedanceModel, isSeedance20Model, seedanceMode, seedanceModel]
   );
   const capabilityModeSpec = React.useMemo(
-    () => isHailuoModel ? getHailuoModeSpec(hailuoMode, hailuoInputLimits) : seedanceModeSpec,
-    [hailuoMode, hailuoInputLimits, isHailuoModel, seedanceModeSpec]
+    () =>
+      isHailuoModel
+        ? getHailuoModeSpec(hailuoMode, hailuoInputLimits)
+        : isDynamicSeedanceModel
+        ? dynamicHandleSpec
+        : seedanceModeSpec,
+    [dynamicHandleSpec, hailuoMode, hailuoInputLimits, isDynamicSeedanceModel, isHailuoModel, seedanceModeSpec]
   );
   const seedanceHandleTopMap = React.useMemo(
     () => (capabilityModeSpec ? getSeedanceHandleTopMap(capabilityModeSpec.visibleHandles) : {}),
@@ -1021,13 +1175,15 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     ? hasVideoInput ? "r2v" : hasImageInput || hasImage2Input ? "i2v" : "t2v"
     : isViduNode
     ? viduRequestSemantics?.videoMode
+    : isDynamicSeedanceModel
+    ? dynamicMode
     : isSeedanceModel
     ? seedanceMode
     : isHailuoModel
     ? hailuoMode
     : undefined;
   const seedance25OmniReferenceTaskType =
-    provider === "doubao"
+    isNativeSeedanceModel
       ? resolveSeedance25OmniReferenceTaskType({
           seedanceModel,
           seedanceMode,
@@ -1200,26 +1356,43 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const previewRequestParams = React.useMemo(
     () => ({
       ...pricingContext,
-      aiProvider: data.provider === "wan30" ? "new-api" : data.provider,
-      managedModelKey: data.managedModelKey,
-      modelKey: data.managedModelKey,
+      aiProvider:
+        data.provider === "wan30" || isDynamicSeedanceModel
+          ? "new-api"
+          : data.provider,
+      managedModelKey: isDynamicSeedanceModel
+        ? activeDynamicModel?.key || seedanceModel
+        : data.managedModelKey,
+      modelKey: isDynamicSeedanceModel
+        ? activeDynamicModel?.key || seedanceModel
+        : data.managedModelKey,
       // Resolved route is already Tencent-free (sanitized) — never preview/send tencent_vod.
-      vendorKey: selectedManagedRoute?.vendorKey ?? sanitizedVendorKey,
-      platformKey: data.provider === "wan30" ? "new_api" : selectedManagedRoute?.platformKey ?? selectedManagedRoute?.vendorKey,
-      route: selectedManagedRoute?.route,
-      providerChannel:
-        selectedManagedRoute?.platformKey ?? selectedManagedRoute?.vendorKey,
-      routedProvider: selectedManagedRoute?.provider || data.provider,
+      vendorKey: isDynamicSeedanceModel
+        ? "new_api"
+        : selectedManagedRoute?.vendorKey ?? sanitizedVendorKey,
+      platformKey:
+        data.provider === "wan30" || isDynamicSeedanceModel
+          ? "new_api"
+          : selectedManagedRoute?.platformKey ?? selectedManagedRoute?.vendorKey,
+      route: isDynamicSeedanceModel ? undefined : selectedManagedRoute?.route,
+      providerChannel: isDynamicSeedanceModel
+        ? "new_api"
+        : selectedManagedRoute?.platformKey ?? selectedManagedRoute?.vendorKey,
+      routedProvider: isDynamicSeedanceModel
+        ? "new-api"
+        : selectedManagedRoute?.provider || data.provider,
       klingModel: data.klingModel,
       viduModel: viduModelForPreview,
       viduModelVariant: normalizedViduModelVariant,
-      seedanceModel: data.seedanceModel,
-      seed2InputTier: (data as any).seed2InputTier,
+      seedanceModel: isNativeSeedanceModel ? data.seedanceModel : undefined,
+      seed2InputTier: isNativeSeedanceModel ? (data as any).seed2InputTier : undefined,
       // duration/durationSec 由 pricingContext 提供；所有 Seedance 2.x 参考视频任务
       // 都按输入视频总时长 + 实际输出视频时长计费。编辑的实际输出时长跟随输入视频。
       resolution:
         typeof data.resolution === "string" && data.resolution.trim()
-          ? data.resolution.trim().toUpperCase()
+          ? isDynamicSeedanceModel
+            ? data.resolution.trim()
+            : data.resolution.trim().toUpperCase()
           : undefined,
       aspectRatio:
         seedance25OmniReferenceTaskType === "edit" ||
@@ -1231,15 +1404,25 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       videoMode: previewVideoMode,
       generationMode: previewVideoMode,
       omniReferenceTaskType: seedance25OmniReferenceTaskType,
-      generateAudio: data.generateAudio,
-      watermark: data.watermark,
+      generateAudio: isDynamicSeedanceModel
+        ? dynamicAudioSupport.supported
+          ? dynamicGenerateAudio
+          : undefined
+        : data.generateAudio,
+      watermark: isNativeSeedanceModel ? data.watermark : undefined,
       offPeak: isViduNode ? false : undefined,
       referenceImageCount: imageInputCount,
-      referenceVideoCount: isSeedance20Model || isHailuoModel ? videoInputCount : hasVideoInput ? 1 : 0,
+      referenceVideoCount:
+        isSeedance20Model || isHailuoModel || isDynamicSeedanceModel
+          ? videoInputCount
+          : hasVideoInput
+          ? 1
+          : 0,
       audioInputCount,
       referenceVideoType: (data as any).referenceVideoType,
     }),
     [
+      activeDynamicModel?.key,
       audioInputCount,
       data.aspectRatio,
       data.clipDuration,
@@ -1251,10 +1434,15 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       data.resolution,
       data.seedanceModel,
       (data as any).seed2InputTier,
+      dynamicAudioSupport.supported,
+      dynamicGenerateAudio,
       sanitizedVendorKey,
       data.watermark,
       hasVideoInput,
       imageInputCount,
+      isDynamicSeedanceModel,
+      isHailuoModel,
+      isNativeSeedanceModel,
       isSeedance20Model,
       videoInputCount,
       normalizedViduModelVariant,
@@ -1275,8 +1463,25 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     serviceType: resolveVideoServiceType(data.provider, data),
     model: resolvePreviewVideoBillingModel(provider, data, normalizedViduModelVariant),
     requestParams: previewRequestParams,
-    enabled: !isHailuoModel,
+    enabled: !isHailuoModel && !(isDynamicSeedanceModel && dynamicModelOffline),
   });
+  const dynamicCatalogCredits = React.useMemo(() => {
+    if (!isDynamicSeedanceModel || dynamicModelOffline) return undefined;
+    return resolveDynamicCredits(activeDynamicModel, {
+      duration: typeof data.clipDuration === "number" ? data.clipDuration : undefined,
+      resolution: data.resolution,
+      inputVideoDurationSec,
+      imageInputCount,
+    });
+  }, [
+    activeDynamicModel,
+    data.clipDuration,
+    data.resolution,
+    dynamicModelOffline,
+    imageInputCount,
+    inputVideoDurationSec,
+    isDynamicSeedanceModel,
+  ]);
   const hailuoCatalogCredits = React.useMemo(() => {
     if (!isHailuoModel) return undefined;
     const billing = (hailuoParam("billing")?.metadata || {}) as any;
@@ -1289,8 +1494,12 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     return Math.ceil((outputDuration + inputVideoDurationSec) * rate + Math.max(0, imageInputCount - freeImages) * extraImageCredits);
   }, [data.clipDuration, data.resolution, hailuoParam, imageInputCount, inputVideoDurationSec, isHailuoModel]);
   // The backend preview uses the same quote resolver as the actual deduction.
-  // Keep the badge empty on preview failure instead of showing stale node/config prices.
-  const selectedCredits = isHailuoModel ? hailuoCatalogCredits : backendCredits;
+  // For dynamic new-api models, catalog pricing gives an instant quote from the same new-api source while preview resolves.
+  const selectedCredits = isHailuoModel
+    ? hailuoCatalogCredits
+    : isDynamicSeedanceModel
+    ? backendCredits ?? dynamicCatalogCredits
+    : backendCredits;
   const hasRunCredits = typeof selectedCredits === "number" && selectedCredits > 0;
   const showRunCredits = hasRunCredits;
   const vodAspectOptions = React.useMemo(() => {
@@ -1596,10 +1805,21 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     return [];
   };
 
+  const dynamicAspectOptions = React.useMemo(
+    () => (isDynamicSeedanceModel ? resolveDynamicAspectOptions(activeDynamicModel) : []),
+    [activeDynamicModel, isDynamicSeedanceModel]
+  );
+  const dynamicResolutionOptionEntries = React.useMemo(
+    () => (isDynamicSeedanceModel ? resolveDynamicResolutionOptions(activeDynamicModel) : []),
+    [activeDynamicModel, isDynamicSeedanceModel]
+  );
   const aspectOptions = React.useMemo(() => {
     if (provider === "wan30") return [{ label: lt("自适应", "Adaptive"), value: "adaptive" }];
     if (provider === "hailuo") {
       return (hailuoParam("size")?.options || []).map((option) => ({ label: option.label, value: String(option.value) }));
+    }
+    if (isDynamicSeedanceModel) {
+      return dynamicAspectOptions;
     }
     if (provider === "doubao" && isSeedance20Model) {
       return [...SEEDANCE20_DOC_ASPECT_RATIOS].map((value) => ({ label: value, value }));
@@ -1706,7 +1926,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         normalized.add("seed-2.0-lite");
         normalized.add("seed-2.0-mini");
       }
-      return availableSeedModelOptions.map((option) => {
+      const nativeOptions = availableSeedModelOptions.map((option) => {
         const disabledByModelConfig =
           supportedModels.length > 0 && !normalized.has(option.value);
         const optionManagedModelKey =
@@ -1725,33 +1945,89 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
           ? Math.round(consumerPolicy.discount.multiplier * 100)
           : null;
         return {
-          ...option,
+          label: option.label,
+          value: option.value as SeedanceModel,
           disabledByModelConfig,
           disabledByConsumerPolicy,
           unavailableMessage: disabledByModelConfig
             ? lt("已下线", "Offline")
             : consumerPolicy?.availability?.message,
           discountPercent,
+          isDynamicCatalog: false,
         };
       });
+
+      if (isSeed2FamilyNode) {
+        return nativeOptions;
+      }
+
+      const seenValues = new Set<string>(
+        nativeOptions.map((opt) => normalizeSeedanceContainerModel(opt.value).toLowerCase())
+      );
+      const dynamicOptions: typeof nativeOptions = [];
+      for (const model of dynamicCatalogModels) {
+        const canonicalValue = normalizeSeedanceContainerModel(model.key || model.value);
+        const dedupeKey = canonicalValue.toLowerCase();
+        if (!dedupeKey || seenValues.has(dedupeKey)) continue;
+        seenValues.add(dedupeKey);
+        dynamicOptions.push({
+          label: model.label || model.key,
+          value: model.key,
+          disabledByModelConfig: false,
+          disabledByConsumerPolicy: false,
+          unavailableMessage: undefined,
+          discountPercent: null,
+          isDynamicCatalog: true,
+        });
+      }
+
+      // If a saved node references a dynamic model that is no longer enabled in new-api
+      // (or while catalog is still loading), keep it visible with clear status.
+      if (isDynamicSeedanceModel) {
+        const currentKey = seedanceModel.trim().toLowerCase();
+        if (currentKey && !seenValues.has(currentKey)) {
+          seenValues.add(currentKey);
+          dynamicOptions.push({
+            label: activeDynamicModel?.label || seedanceModel,
+            value: seedanceModel,
+            disabledByModelConfig: dynamicModelOffline,
+            disabledByConsumerPolicy: false,
+            unavailableMessage: dynamicModelOffline ? lt("已下线", "Offline") : undefined,
+            discountPercent: null,
+            isDynamicCatalog: true,
+          });
+        }
+      }
+
+      return [...nativeOptions, ...dynamicOptions];
     },
     [
+      activeDynamicModel?.label,
       availableSeedModelOptions,
+      dynamicCatalogModels,
+      dynamicModelOffline,
+      isDynamicSeedanceModel,
+      isSeed2FamilyNode,
       lt,
       managedRoutesMetadata?.modelKey,
       nodeConfigMetadata,
       sanitizedVendorKey,
+      seedanceModel,
       supportedModels,
     ]
   );
   const currentSeedanceModelOption = React.useMemo(
     () =>
-      seedanceModelOptionsWithStatus.find((option) => option.value === seedanceModel),
+      seedanceModelOptionsWithStatus.find(
+        (option) =>
+          option.value === seedanceModel ||
+          option.value.toLowerCase() === seedanceModel.toLowerCase()
+      ),
     [seedanceModel, seedanceModelOptionsWithStatus]
   );
   const currentSeedanceConsumerPolicy = React.useMemo(
     () =>
-      !isSeedanceModel
+      !isNativeSeedanceModel
         ? null
         : resolveManagedRouteConsumerPolicy(
             nodeConfigMetadata,
@@ -1765,7 +2041,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     [
       data.clipDuration,
       data.resolution,
-      isSeedanceModel,
+      isNativeSeedanceModel,
       nodeConfigMetadata,
       sanitizedVendorKey,
       seedanceModel,
@@ -1773,6 +2049,10 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   );
   const seedanceGenerationUnavailableMessage = !isSeedanceModel
     ? undefined
+    : isDynamicSeedanceModel
+    ? dynamicModelOffline
+      ? lt("当前模型已下线", "The selected model is offline")
+      : undefined
     : currentSeedanceModelOption?.disabledByModelConfig
     ? lt("当前模型已下线", "The selected model is offline")
     : currentSeedanceModelOption?.disabledByConsumerPolicy
@@ -1823,6 +2103,11 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       return [{ label: lt(`${value}秒（跟随参考视频）`, `${value}s (input video)`), value }];
     }
     if (provider === "hailuo") return getDurationOptions();
+    if (isDynamicSeedanceModel) {
+      return resolveDynamicDurationOptions(activeDynamicModel, (value) =>
+        lt(`${value}秒`, `${value}s`)
+      );
+    }
     if (provider === "doubao" && isSeedance20Model) {
       const durationList =
         seedanceModel === "seedance-2.5"
@@ -1849,7 +2134,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       return getDurationOptions();
     }
     return vodDurationOptions.length > 0 ? vodDurationOptions : getDurationOptions();
-  }, [getDurationOptions, hailuoParam, inputVideoDurationSec, isSeedance20Model, isViduNode, lt, provider, seedanceMode, seedanceModel, videoInputCount, vodDurationOptions]);
+  }, [activeDynamicModel, getDurationOptions, hailuoParam, inputVideoDurationSec, isDynamicSeedanceModel, isSeedance20Model, isViduNode, lt, provider, seedanceMode, seedanceModel, videoInputCount, vodDurationOptions]);
   const durationOptionValues = React.useMemo(
     () => durationOptions.map((option) => option.value),
     [durationOptions]
@@ -1871,8 +2156,10 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   }, [durationOptionValues]);
   const shouldShowAspectSelector =
     isWan30Model ? true :
-    provider === "doubao" &&
-    isSeedance25AdaptiveRatioMode({ seedanceModel, seedanceMode })
+    isDynamicSeedanceModel
+      ? dynamicAspectOptions.length > 0
+      : provider === "doubao" &&
+        isSeedance25AdaptiveRatioMode({ seedanceModel, seedanceMode })
       ? false
       : isHailuoModel
       ? true
@@ -1892,13 +2179,16 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     [seedanceModel]
   );
   const legacySeedanceResolutionOptions = React.useMemo(() => {
-    if (provider !== "doubao" || isVodManagedNode) return [];
+    if (provider !== "doubao" || isVodManagedNode || isDynamicSeedanceModel) return [];
     return isSeedance20Model ? seedance20ResolutionList : [...SEEDANCE15_DOC_RESOLUTIONS];
-  }, [isSeedance20Model, isVodManagedNode, provider, seedance20ResolutionList]);
+  }, [isDynamicSeedanceModel, isSeedance20Model, isVodManagedNode, provider, seedance20ResolutionList]);
   const resolutionOptions = React.useMemo(
     () => {
       if (provider === "wan30") return ["480P", "720P", "1080P"];
       if (provider === "hailuo") return (hailuoParam("resolution")?.options || []).map((option) => String(option.value));
+      if (isDynamicSeedanceModel) {
+        return dynamicResolutionOptionEntries.map((option) => option.value);
+      }
       if (provider === "doubao" && isSeedance20Model) {
         if (vodResolutionOptions.length === 0) return seedance20ResolutionList;
         const allowed = new Set(seedance20ResolutionList);
@@ -1921,6 +2211,8 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         : legacySeedanceResolutionOptions;
     },
     [
+      dynamicResolutionOptionEntries,
+      isDynamicSeedanceModel,
       isSeedance20Model,
       isSeedanceModel,
       hailuoParam,
@@ -1948,7 +2240,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const viduModelSelectionValue: "q2" | "q3" = viduModelFamily;
   const shouldShowResolutionSelector = resolutionOptions.length > 0;
   React.useEffect(() => {
-    if (provider !== "doubao" || !isSeedanceModel) return;
+    if (provider !== "doubao" || !isNativeSeedanceModel) return;
     const currentResolution =
       typeof data.resolution === "string" ? data.resolution.trim().toUpperCase() : "";
     if (!currentResolution || resolutionOptions.includes(currentResolution)) return;
@@ -1964,16 +2256,19 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   }, [
     data.resolution,
     id,
-    isSeedanceModel,
+    isNativeSeedanceModel,
     provider,
     resolutionOptions,
   ]);
   const shouldShowLegacyViduOptions =
     (provider === "vidu" || provider === "viduq3-pro") && !isVodManagedNode;
   const shouldShowLegacySeedanceOptions =
-    provider === "doubao" && !isVodManagedNode && !isSeedance20Model;
+    provider === "doubao" && isNativeSeedanceModel && !isVodManagedNode && !isSeedance20Model;
   const seedanceConstraintTips = React.useMemo(() => {
     if (!isSeedanceModel) return [] as string[];
+    if (isDynamicSeedanceModel) {
+      return buildDynamicConstraintTips(activeDynamicModel, dynamicMode, lt);
+    }
     if (isSeedance20Model) {
       const resolutionTip =
         seedanceModel === "seedance-2.5"
@@ -2172,6 +2467,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
 
   // 将解析后的通道同步到节点，保证预估、保存和实际请求使用同一通道。
   React.useEffect(() => {
+    if (isDynamicSeedanceModel) return;
     if (!managedRoutesMetadata || managedRoutesMetadata.vendors.length === 0) return;
     if (!selectedManagedRoute) return;
     const desiredVendor = selectedManagedRoute.vendorKey;
@@ -2436,6 +2732,55 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     [id, isCurrentViduQ3FamilyModel, setEdges, viduInputMode, viduModel]
   );
 
+  const pruneNodeEdgesToHandleSpec = React.useCallback(
+    (spec: SeedanceModeSpec) => {
+      setEdges((edges) => {
+        const targetEdges = edges.filter((edge) => edge.target === id);
+        const otherEdges = edges.filter((edge) => edge.target !== id);
+        let imageCount = 0;
+        let image2Count = 0;
+        let videoCount = 0;
+        let audioCount = 0;
+
+        const filteredTargetEdges = targetEdges.filter((edge) => {
+          switch (edge.targetHandle) {
+            case "text":
+              return spec.visibleHandles.includes("text");
+            case "image":
+              if (!spec.visibleHandles.includes("image") || imageCount >= spec.imageHandleMax) {
+                return false;
+              }
+              imageCount += 1;
+              return true;
+            case "image-2":
+              if (!spec.visibleHandles.includes("image-2") || image2Count >= spec.image2HandleMax) {
+                return false;
+              }
+              image2Count += 1;
+              return true;
+            case "video":
+              if (!spec.visibleHandles.includes("video") || videoCount >= spec.videoHandleMax) {
+                return false;
+              }
+              videoCount += 1;
+              return true;
+            case "audio":
+              if (!spec.visibleHandles.includes("audio") || audioCount >= spec.audioHandleMax) {
+                return false;
+              }
+              audioCount += 1;
+              return true;
+            default:
+              return true;
+          }
+        });
+
+        return [...otherEdges, ...filteredTargetEdges];
+      });
+    },
+    [id, setEdges]
+  );
+
   const handleSeedanceModelChange = React.useCallback(
     (value: SeedanceModel) => {
       if (value === seedanceModel) return;
@@ -2453,6 +2798,40 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
               message:
                 targetOption.unavailableMessage ||
                 lt("当前模型暂不可用", "The selected model is currently unavailable"),
+            },
+          })
+        );
+        return;
+      }
+      const targetDynamicModel = findDynamicCatalogModel(dynamicCatalogModels, value);
+      if (targetDynamicModel) {
+        const defaults = resolveDynamicDefaults(targetDynamicModel, {
+          mode: data.seedanceMode,
+          clipDuration,
+          resolution: data.resolution,
+          aspectRatio: data.aspectRatio,
+          generateAudio: data.generateAudio,
+        });
+        const nextSpec = resolveDynamicModeHandleSpec(targetDynamicModel, defaults.mode);
+        pruneNodeEdgesToHandleSpec(nextSpec);
+        window.dispatchEvent(
+          new CustomEvent("flow:updateNodeData", {
+            detail: {
+              id,
+              patch: {
+                seedanceModel: targetDynamicModel.key,
+                seedanceMode: defaults.mode,
+                clipDuration: defaults.clipDuration,
+                resolution: defaults.resolution,
+                aspectRatio: defaults.aspectRatio,
+                generateAudio: defaults.generateAudio,
+                dynamicModelSpec: targetDynamicModel,
+                managedModelKey: targetDynamicModel.key,
+                vendorKey: "new_api",
+                platformKey: "new_api",
+                channelTier: "default",
+                channelSelectionExplicit: true,
+              },
             },
           })
         );
@@ -2501,7 +2880,13 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       const nextResolution =
         currentResolution && !supportedResolutions.includes(currentResolution)
           ? "720P"
-          : undefined;
+          : currentResolution || "720P";
+      if (isDynamicSeedanceModel) {
+        const nativeSpec = isSeedance20ModelValue(value)
+          ? getSeedance20ModeSpec(nextMode as Seedance20Mode, value)
+          : getSeedance15ModeSpec(nextMode as Seedance15Mode);
+        pruneNodeEdgesToHandleSpec(nativeSpec);
+      }
       window.dispatchEvent(
         new CustomEvent("flow:updateNodeData", {
           detail: {
@@ -2516,7 +2901,16 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
                     ? data.generateAudio
                     : true
                   : undefined,
-              ...(nextResolution ? { resolution: nextResolution } : {}),
+              resolution: nextResolution,
+              ...(isDynamicSeedanceModel
+                ? {
+                    dynamicModelSpec: undefined,
+                    managedModelKey: undefined,
+                    vendorKey: undefined,
+                    platformKey: undefined,
+                    channelSelectionExplicit: false,
+                  }
+                : {}),
             },
           },
         })
@@ -2524,11 +2918,16 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     },
     [
       clipDuration,
+      data.aspectRatio,
       data.generateAudio,
       data.resolution,
+      data.seedanceMode,
+      dynamicCatalogModels,
       id,
+      isDynamicSeedanceModel,
       isSeedance20LockedOption,
       lt,
+      pruneNodeEdgesToHandleSpec,
       seedanceMode,
       seedanceModel,
       seedanceModelOptionsWithStatus,
@@ -2536,13 +2935,29 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   );
 
   const handleSeedanceAudioToggle = React.useCallback(() => {
+    if (isDynamicSeedanceModel) {
+      if (!dynamicAudioSupport.supported) return;
+      window.dispatchEvent(
+        new CustomEvent("flow:updateNodeData", {
+          detail: { id, patch: { generateAudio: !dynamicGenerateAudio } },
+        })
+      );
+      return;
+    }
     if (!isSeedance20Model) return;
     window.dispatchEvent(
       new CustomEvent("flow:updateNodeData", {
         detail: { id, patch: { generateAudio: !seedanceGenerateAudio } },
       })
     );
-  }, [id, isSeedance20Model, seedanceGenerateAudio]);
+  }, [
+    dynamicAudioSupport.supported,
+    dynamicGenerateAudio,
+    id,
+    isDynamicSeedanceModel,
+    isSeedance20Model,
+    seedanceGenerateAudio,
+  ]);
 
   const handleHailuoAudioToggle = React.useCallback(() => {
     if (!isHailuoModel) return;
@@ -2555,54 +2970,24 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
 
   const handleSeedanceModeChange = React.useCallback(
     (value: SeedanceMode) => {
-      if (!isSeedanceModel || value === seedanceMode) return;
+      if (!isSeedanceModel) return;
+      if (isDynamicSeedanceModel) {
+        if (value === dynamicMode) return;
+        const spec = resolveDynamicModeHandleSpec(activeDynamicModel, String(value));
+        pruneNodeEdgesToHandleSpec(spec);
+        window.dispatchEvent(
+          new CustomEvent("flow:updateNodeData", {
+            detail: { id, patch: { seedanceMode: value } },
+          })
+        );
+        return;
+      }
+      if (value === seedanceMode) return;
       const spec = isSeedance20Model
         ? getSeedance20ModeSpec(value as Seedance20Mode, seedanceModel)
         : getSeedance15ModeSpec(value as Seedance15Mode);
 
-      setEdges((edges) => {
-        const targetEdges = edges.filter((edge) => edge.target === id);
-        const otherEdges = edges.filter((edge) => edge.target !== id);
-        let imageCount = 0;
-        let image2Count = 0;
-        let videoCount = 0;
-        let audioCount = 0;
-
-        const filteredTargetEdges = targetEdges.filter((edge) => {
-          switch (edge.targetHandle) {
-            case "text":
-              return spec.visibleHandles.includes("text");
-            case "image":
-              if (!spec.visibleHandles.includes("image") || imageCount >= spec.imageHandleMax) {
-                return false;
-              }
-              imageCount += 1;
-              return true;
-            case "image-2":
-              if (!spec.visibleHandles.includes("image-2") || image2Count >= spec.image2HandleMax) {
-                return false;
-              }
-              image2Count += 1;
-              return true;
-            case "video":
-              if (!spec.visibleHandles.includes("video") || videoCount >= spec.videoHandleMax) {
-                return false;
-              }
-              videoCount += 1;
-              return true;
-            case "audio":
-              if (!spec.visibleHandles.includes("audio") || audioCount >= spec.audioHandleMax) {
-                return false;
-              }
-              audioCount += 1;
-              return true;
-            default:
-              return true;
-          }
-        });
-
-        return [...otherEdges, ...filteredTargetEdges];
-      });
+      pruneNodeEdgesToHandleSpec(spec);
 
       window.dispatchEvent(
         new CustomEvent("flow:updateNodeData", {
@@ -2610,7 +2995,17 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         })
       );
     },
-    [id, isSeedance20Model, isSeedanceModel, seedanceMode, setEdges]
+    [
+      activeDynamicModel,
+      dynamicMode,
+      id,
+      isDynamicSeedanceModel,
+      isSeedance20Model,
+      isSeedanceModel,
+      pruneNodeEdgesToHandleSpec,
+      seedanceMode,
+      seedanceModel,
+    ]
   );
 
   const handleHailuoModeChange = React.useCallback((value: HailuoMode) => {
@@ -3232,7 +3627,9 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             transform: "translate(-100%, -50%)",
           }}
         >
-          {isWan30Model ? lt("图片：单张作首帧，多张作参考（最多 10 张）", "Image: first frame or up to 10 references") : isSeedanceModel
+          {isWan30Model ? lt("图片：单张作首帧，多张作参考（最多 10 张）", "Image: first frame or up to 10 references") : isDynamicSeedanceModel && dynamicHandleSpec
+            ? getDynamicHandleLabel("image", dynamicHandleSpec)
+            : isSeedanceModel
             ? isSeedance20Model
               ? seedanceMode === "reference_images"
                 ? seedanceModel === "seedance-2.5"
@@ -3274,7 +3671,9 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             transform: "translate(-100%, -50%)",
           }}
         >
-          {isWan30Model ? lt("参考视频：最多 5 段，总长 ≤ 15 秒", "Reference video: up to 5 clips, total ≤ 15s") : isSeedanceModel
+          {isWan30Model ? lt("参考视频：最多 5 段，总长 ≤ 15 秒", "Reference video: up to 5 clips, total ≤ 15s") : isDynamicSeedanceModel && dynamicHandleSpec
+            ? getDynamicHandleLabel("video", dynamicHandleSpec)
+            : isSeedanceModel
             ? seedanceModel === "seedance-2.5"
               ? "video (1-10; duration validated upstream)"
               : "video (1-3; duration validated upstream)"
@@ -3292,7 +3691,9 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             transform: "translate(-100%, -50%)",
           }}
         >
-          {isSeedanceModel
+          {isDynamicSeedanceModel && dynamicHandleSpec
+            ? getDynamicHandleLabel("audio", dynamicHandleSpec)
+            : isSeedanceModel
             ? seedanceModel === "seedance-2.5"
               ? "audio (1-10; duration validated upstream)"
               : "audio (1-3; duration validated upstream)"
@@ -3618,7 +4019,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       )}
 
       {/* 妯″瀷閫夋嫨 */}
-      {(isUnifiedKlingNode || provider === "vidu" || provider === "viduq3-pro" || provider === "doubao" || provider === "hailuo") && (
+      {(isUnifiedKlingNode || provider === "vidu" || provider === "viduq3-pro" || isSeedanceModel || provider === "hailuo") && (
         <div
           className='video-dropdown'
           style={{ marginBottom: 8, position: "relative" }}
@@ -3652,12 +4053,14 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
                 ? klingModelLabel
                 : provider === "hailuo"
                 ? hailuoModelOptions.find((opt) => opt.value === (data.hailuoModel || "h3"))?.label || lt("加载模型规格…", "Loading model spec…")
-                : provider === "doubao"
+                : isSeedanceModel
                 ? (() => {
                     const option = seedanceModelOptionsWithStatus.find(
-                      (item) => item.value === seedanceModel
+                      (item) =>
+                        item.value === seedanceModel ||
+                        item.value.toLowerCase() === seedanceModel.toLowerCase()
                     );
-                    if (!option) return "Seedance 1.5-Pro";
+                    if (!option) return isDynamicSeedanceModel ? activeDynamicModel?.label || seedanceModel : "Seedance 1.5-Pro";
                     if (option.disabledByModelConfig || option.disabledByConsumerPolicy) {
                       return `${option.label} · ${option.unavailableMessage || lt("暂未开放", "Not available yet")}`;
                     }
@@ -3694,22 +4097,24 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
                   ? filteredKlingModelOptions
                   : provider === "hailuo"
                   ? hailuoModelOptions
-                  : provider === "doubao"
+                  : isSeedanceModel
                   ? seedanceModelOptionsWithStatus
                   : filteredViduModelOptions).map((opt) => {
                   const selectedValue = isUnifiedKlingNode
                     ? klingModel
                     : provider === "hailuo"
                     ? data.hailuoModel || "h3"
-                    : provider === "doubao"
+                    : isSeedanceModel
                     ? seedanceModel
                     : viduModelSelectionValue;
-                  const isActive = selectedValue === opt.value;
+                  const isActive =
+                    selectedValue === opt.value ||
+                    String(selectedValue).toLowerCase() === String(opt.value).toLowerCase();
                   const isSeedanceLocked =
-                    provider === "doubao" &&
+                    isSeedanceModel &&
                     isSeedance20LockedOption(opt.value as SeedanceModel);
                   const seedanceOptionStatus =
-                    provider === "doubao"
+                    isSeedanceModel
                       ? (opt as typeof seedanceModelOptionsWithStatus[number])
                       : undefined;
                   const isSeedanceUnavailable =
@@ -3741,7 +4146,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
                           window.dispatchEvent(new CustomEvent("flow:updateNodeData", {
                             detail: { id, patch: { hailuoModel: opt.value, managedModelKey: selectedModel?.key } },
                           }));
-                        } else if (provider === "doubao") {
+                        } else if (isSeedanceModel) {
                           handleSeedanceModelChange(opt.value as SeedanceModel);
                         } else {
                           handleViduModelChange(opt.value as ViduModel);
@@ -3830,7 +4235,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         </>
       )}
 
-      {isSeedanceModel && (
+      {isSeedanceModel && (!isDynamicSeedanceModel || dynamicModeOptions.length > 1) && (
         <div
           className='video-dropdown'
           style={{ marginBottom: 8, position: "relative" }}
@@ -3839,20 +4244,32 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             {lt("模式", "Mode")}
           </div>
           <NodeSelect
-            value={seedanceMode}
-            options={seedanceModeOptions}
+            value={isDynamicSeedanceModel ? dynamicMode : seedanceMode}
+            options={isDynamicSeedanceModel ? dynamicModeOptions : seedanceModeOptions}
             onChange={(value) => handleSeedanceModeChange(value as SeedanceMode)}
             menuLabel={
-              isSeedance20Model
+              isDynamicSeedanceModel
+                ? lt(
+                    `${activeDynamicModel?.label || seedanceModel} 模式`,
+                    `${activeDynamicModel?.label || seedanceModel} modes`
+                  )
+                : isSeedance20Model
                 ? lt("Seedance 2.x 模式", "Seedance 2.x modes")
                 : lt("Seedance 1.5 模式", "Seedance 1.5 modes")
             }
             title={
-              isSeedance20Model
+              isDynamicSeedanceModel
+                ? lt("选择生成模式", "Select generation mode")
+                : isSeedance20Model
                 ? lt("选择 Seedance 2.x 模式", "Select Seedance 2.x mode")
                 : lt("选择 Seedance 1.5 模式", "Select Seedance 1.5 mode")
             }
           />
+          {isDynamicSeedanceModel && dynamicVideoCatalogError && !activeDynamicModel && (
+            <div style={{ marginTop: 5, color: "#dc2626", fontSize: 11 }}>
+              {dynamicVideoCatalogError}
+            </div>
+          )}
         </div>
       )}
 
@@ -3938,6 +4355,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         </div>
       )}
 
+      {(!isDynamicSeedanceModel || durationOptions.length > 0) && (
       <div
         className='video-dropdown'
         style={{ marginBottom: 8, position: "relative" }}
@@ -4081,6 +4499,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
           </div>
         )}
       </div>
+      )}
 
       {/* Kling 涓撶敤鍙傛暟锛氭ā寮忛€夋嫨 */}
       {isUnifiedKlingNode && (
@@ -4334,35 +4753,52 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             {lt("分辨率", "Resolution")}
           </div>
           <NodeSelect
-            value={String(data.resolution || resolutionOptions[0] || "720P").toUpperCase()}
-            options={resolutionOptions.map((option) => {
-              const normalizedOption = String(option).toUpperCase();
-              const consumerPolicy = resolveManagedRouteConsumerPolicy(
-                nodeConfigMetadata,
-                sanitizedVendorKey,
-                {
-                  seedanceModel,
-                  resolution: normalizedOption,
-                  duration: Number(data.clipDuration) || 5,
-                }
-              );
-              const unavailable = consumerPolicy?.availability?.available === false;
-              const discountPercent = consumerPolicy?.discount
-                ? Math.round(consumerPolicy.discount.multiplier * 100)
-                : null;
-              return {
-                value: normalizedOption,
-                label: unavailable
-                  ? `${normalizedOption} · ${consumerPolicy?.availability?.message || lt("暂未开放", "Not available yet")}`
-                  : discountPercent
-                  ? `${normalizedOption} · ${discountPercent / 10} 折`
-                  : normalizedOption,
-                description: unavailable
-                  ? consumerPolicy?.availability?.message || lt("暂未开放", "Not available yet")
-                  : consumerPolicy?.discount?.label,
-                disabled: unavailable,
-              };
-            })}
+            value={
+              isDynamicSeedanceModel
+                ? dynamicResolutionOptionEntries.find(
+                    (opt) =>
+                      opt.value.toLowerCase() ===
+                      String(data.resolution || "").trim().toLowerCase()
+                  )?.value ||
+                  dynamicResolutionOptionEntries[0]?.value ||
+                  ""
+                : String(data.resolution || resolutionOptions[0] || "720P").toUpperCase()
+            }
+            options={
+              isDynamicSeedanceModel
+                ? dynamicResolutionOptionEntries.map((option) => ({
+                    value: option.value,
+                    label: option.label,
+                  }))
+                : resolutionOptions.map((option) => {
+                    const normalizedOption = String(option).toUpperCase();
+                    const consumerPolicy = resolveManagedRouteConsumerPolicy(
+                      nodeConfigMetadata,
+                      sanitizedVendorKey,
+                      {
+                        seedanceModel,
+                        resolution: normalizedOption,
+                        duration: Number(data.clipDuration) || 5,
+                      }
+                    );
+                    const unavailable = consumerPolicy?.availability?.available === false;
+                    const discountPercent = consumerPolicy?.discount
+                      ? Math.round(consumerPolicy.discount.multiplier * 100)
+                      : null;
+                    return {
+                      value: normalizedOption,
+                      label: unavailable
+                        ? `${normalizedOption} · ${consumerPolicy?.availability?.message || lt("暂未开放", "Not available yet")}`
+                        : discountPercent
+                        ? `${normalizedOption} · ${discountPercent / 10} 折`
+                        : normalizedOption,
+                      description: unavailable
+                        ? consumerPolicy?.availability?.message || lt("暂未开放", "Not available yet")
+                        : consumerPolicy?.discount?.label,
+                      disabled: unavailable,
+                    };
+                  })
+            }
             onChange={(value) =>
               window.dispatchEvent(
                 new CustomEvent("flow:updateNodeData", {
@@ -4494,7 +4930,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         </div>
       )}
 
-      {isSeedance20Model && (
+      {(isSeedance20Model || (isDynamicSeedanceModel && dynamicAudioSupport.supported)) && (
         <div style={{ marginBottom: 8 }}>
           <button
             type='button'
@@ -4504,14 +4940,20 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
               padding: "6px 10px",
               borderRadius: 8,
               border: "1px solid #e5e7eb",
-              background: seedanceGenerateAudio ? "#111827" : "#fff",
-              color: seedanceGenerateAudio ? "#fff" : "#111827",
+              background: (isDynamicSeedanceModel ? dynamicGenerateAudio : seedanceGenerateAudio)
+                ? "#111827"
+                : "#fff",
+              color: (isDynamicSeedanceModel ? dynamicGenerateAudio : seedanceGenerateAudio)
+                ? "#fff"
+                : "#111827",
               fontSize: 12,
               cursor: "pointer",
             }}
           >
             {lt("音频", "Audio")}:{" "}
-            {seedanceGenerateAudio ? lt("开启", "On") : lt("关闭", "Off")}
+            {(isDynamicSeedanceModel ? dynamicGenerateAudio : seedanceGenerateAudio)
+              ? lt("开启", "On")
+              : lt("关闭", "Off")}
           </button>
         </div>
       )}

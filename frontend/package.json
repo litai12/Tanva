@@ -28,6 +28,7 @@
     "test:video-provider-response": "node --test src/services/videoProviderResponse.test.ts",
     "test:video-provider-params": "node --test src/services/videoProviderParams.test.ts",
     "test:seedance25-task-type": "node --test src/services/seedance25TaskType.test.ts",
+    "test:dynamic-video-catalog": "node --test src/services/dynamicVideoModelCatalog.test.ts",
     "test:tapcanvas-plan-expansion": "node --test src/components/flow/tapcanvasPlanExpansion.test.ts",
     "test:autosave-user-intent": "node --test src/utils/autosaveUserIntent.test.ts src/utils/projectAutosavePolicy.test.ts",
     "test:managed-video-routing": "node --test src/components/flow/managedRoutePricing.test.ts",

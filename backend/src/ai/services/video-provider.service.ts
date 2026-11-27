@@ -29,6 +29,13 @@ import {
   normalizeKlingOmniPrompt,
   translateKlingOmniPromptAliases,
 } from "./kling-omni-prompt";
+import {
+  buildDynamicNewApiVideoPayload,
+  fetchDynamicVideoCatalog,
+  quoteDynamicVideoModelCreditsFromNewApi,
+  type DynamicVideoCreditQuote,
+  type DynamicVideoModelCatalog,
+} from "./dynamic-video-catalog";
 
 // 默认请求超时时间（毫秒）
 const DEFAULT_FETCH_TIMEOUT = 180000; // 3分钟
@@ -1062,6 +1069,9 @@ export class VideoProviderService {
   private async generateVideoAttempt(
     options: VideoProviderRequestDto,
   ): Promise<VideoGenerationResult> {
+    if (options.provider === "new-api") {
+      return this.createNewApiVideoTask(options, false);
+    }
     const model = this.resolveNewApiVideoModel(options);
     const forceVod =
       VideoProviderService.TENCENT_VOD_VIDEO_MODELS.has(model) ||
@@ -1070,6 +1080,9 @@ export class VideoProviderService {
   }
 
   private isSeedance20Request(options: VideoProviderRequestDto): boolean {
+    if (options.provider === "new-api") {
+      return false;
+    }
     return (
       options.provider === "doubao" &&
       /doubao-seedance-2-(?:0|5)/i.test(this.resolveNewApiVideoModel(options))
@@ -1574,7 +1587,7 @@ export class VideoProviderService {
    * 查询任务状态
    */
   async queryTask(
-    provider: "kling" | "kling-2.6" | "kling-o3" | "vidu" | "viduq3-pro" | "doubao" | "wan2.7" | "hailuo",
+    provider: "kling" | "kling-2.6" | "kling-o3" | "vidu" | "viduq3-pro" | "doubao" | "wan2.7" | "hailuo" | "new-api",
     taskId: string
   ): Promise<{ status: string; videoUrl?: string; thumbnailUrl?: string; error?: string; inputTokens?: number; outputTokens?: number }> {
     const result = await this.queryTaskAttempt(provider, taskId);
@@ -1594,7 +1607,7 @@ export class VideoProviderService {
   }
 
   private async queryTaskAttempt(
-    provider: "kling" | "kling-2.6" | "kling-o3" | "vidu" | "viduq3-pro" | "doubao" | "wan2.7" | "hailuo",
+    provider: "kling" | "kling-2.6" | "kling-o3" | "vidu" | "viduq3-pro" | "doubao" | "wan2.7" | "hailuo" | "new-api",
     taskId: string
   ): Promise<{ status: string; videoUrl?: string; thumbnailUrl?: string; error?: string; inputTokens?: number; outputTokens?: number }> {
     if (
@@ -1665,6 +1678,82 @@ export class VideoProviderService {
     }
 
     const model = this.resolveNewApiVideoModel(options);
+    if (options.provider === "new-api") {
+      const referenceImages = (await this.prepareRemoteImageUrls(options.referenceImages)).map(
+        (url) => this.normalizeFirstPartyAssetUrl(url),
+      );
+      const referenceVideos = [
+        ...(Array.isArray(options.referenceVideos) ? options.referenceVideos : []),
+        ...(options.referenceVideo ? [options.referenceVideo] : []),
+      ]
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((url) => this.normalizeFirstPartyAssetUrl(url));
+      const audioUrls = (Array.isArray(options.audioUrls) ? options.audioUrls : [])
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((url) => this.normalizeFirstPartyAssetUrl(url));
+
+      const dynamicPayload = buildDynamicNewApiVideoPayload({
+        model,
+        options,
+        referenceImages,
+        referenceVideos,
+        audioUrls,
+      });
+
+      this.logger.log(
+        `new-api 动态视频任务创建: model=${model}, mode=${dynamicPayload.video_generation_mode || "default"}, duration=${dynamicPayload.duration ?? "default"}, resolution=${dynamicPayload.resolution ?? "default"}`,
+      );
+
+      const result = await this.requestNewApiJson(
+        "/v1/videos",
+        {
+          method: "POST",
+          body: JSON.stringify(dynamicPayload),
+        },
+        this.newApiKey,
+      );
+      const createStatus = this.normalizeNewApiStatus(result);
+      if (createStatus === "failed") {
+        const createData = this.firstNewApiDataEntry(result);
+        const createError =
+          createData?.error?.message ||
+          createData?.error?.code ||
+          result?.error?.message ||
+          result?.error?.code ||
+          result?.fail_reason ||
+          createData?.fail_reason ||
+          result?.message ||
+          createData?.message ||
+          "new-api 动态视频任务创建失败";
+        throw new BadRequestException(String(createError));
+      }
+
+      const rawTaskId = this.extractTaskId(result);
+      if (!rawTaskId) {
+        throw new VideoSubmissionUncertainError();
+      }
+
+      const taskId = `${this.newApiTaskPrefix}${rawTaskId}`;
+      const videoUrl = this.extractVideoUrl(result);
+      const thumbnailUrl = this.extractThumbnailUrl(result);
+      return {
+        taskId,
+        status: videoUrl ? "succeeded" : "queued",
+        videoUrl,
+        thumbnailUrl,
+        execution: {
+          modelKey: model,
+          vendorKey: "new-api",
+          platformKey: "new-api",
+          route: "new-api",
+          providerChannel: "new-api",
+          routedProvider: "new-api",
+          fallbackUsed: false,
+          consumedCredits: Number((result as any)?.__consumedCredits) || undefined,
+        },
+      };
+    }
+
     const isGeminiOmniFlash =
       model === "gemini-omni-flash" || model === "gemini_omni_flash";
     const isOmniFlashExt =
@@ -2133,6 +2222,13 @@ export class VideoProviderService {
   }
 
   private resolveNewApiVideoModel(options: VideoProviderRequestDto): string {
+    if (options.provider === "new-api") {
+      const dynamicModel = String(options.managedModelKey || "").trim();
+      if (!dynamicModel) {
+        throw new BadRequestException("动态视频生成请求缺少 managedModelKey");
+      }
+      return dynamicModel;
+    }
     const explicit = String(
       options.managedModelKey || options.seedanceModel || options.klingModel || options.viduModel || "",
     )
@@ -2690,6 +2786,33 @@ export class VideoProviderService {
       models: [{ key: 'hailuo-h3', value: 'h3', label: 'MiniMax H3', ...h3 }],
       source: 'new-api',
     };
+  }
+
+  async getDynamicVideoModelCatalog(options?: {
+    container?: string;
+    refresh?: boolean;
+  }): Promise<DynamicVideoModelCatalog> {
+    return fetchDynamicVideoCatalog({
+      baseUrl: this.newApiBaseUrl,
+      apiKey: this.newApiKey,
+      container: options?.container || 'seedance',
+      refresh: options?.refresh,
+    });
+  }
+
+  async quoteDynamicVideoModelCredits(
+    modelKey: string,
+    params?: { duration?: number; resolution?: string; container?: string; refresh?: boolean },
+  ): Promise<DynamicVideoCreditQuote | null> {
+    return quoteDynamicVideoModelCreditsFromNewApi({
+      baseUrl: this.newApiBaseUrl,
+      apiKey: this.newApiKey,
+      modelKey,
+      duration: params?.duration,
+      resolution: params?.resolution,
+      container: params?.container || 'all',
+      refresh: params?.refresh,
+    });
   }
 
   // APIMart (e.g. Vidu) wraps the task in a `data` array:

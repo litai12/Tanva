@@ -230,11 +230,25 @@ import {
 } from "@/services/aiBackendAPI";
 import {
   generateVideoByProvider,
+  getCachedDynamicVideoModelCatalog,
+  getDynamicVideoModelCatalog,
   markVideoTaskSuccess,
   queryVideoTask,
   refundVideoTask,
+  type DynamicVideoModelSpec,
   type VideoProvider,
 } from "@/services/videoProviderAPI";
+import {
+  findDynamicCatalogModel,
+  isNativeSeedanceModelValue,
+  isSeedance20FamilyModelValue,
+  normalizeSeedanceContainerModel,
+  resolveDynamicDurationOptions,
+  resolveDynamicModeHandleSpec,
+  resolveDynamicModeValue,
+  supportsDynamicAudioToggle,
+  validateDynamicVideoInputs,
+} from "@/services/dynamicVideoModelCatalog";
 import {
   isSeedance25AdaptiveRatioMode,
   resolveSeedance25OmniReferenceTaskType,
@@ -1465,68 +1479,14 @@ const VIDEO_SOURCE_NODE_TYPES = [
   "videoCompose",
 ];
 
-type NormalizedSeedanceModel =
-  | "seedance-1.5-pro"
-  | "seedance-2.0"
-  | "seedance-2.5"
-  | "seedance-2.0-fast"
-  | "seed-2.0-pro"
-  | "seed-2.0-lite"
-  | "seed-2.0-mini";
+type NormalizedSeedanceModel = string;
 
 const normalizeSeedanceModelValue = (
   value?: unknown
-): NormalizedSeedanceModel => {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase();
-  if (
-    normalized === "seedance-2.5" ||
-    normalized === "seedance-2-5" ||
-    normalized === "doubao-seedance-2-5" ||
-    normalized === "doubao-seedance-2-5-260628" ||
-    normalized === "doubao-seedance-2.5" ||
-    normalized === "2.5"
-  ) {
-    return "seedance-2.5";
-  }
-  if (
-    normalized === "seed-2.0-pro" ||
-    normalized === "seedance-2.0-pro" ||
-    normalized === "seed-2-0-pro" ||
-    normalized === "2.0-pro"
-  ) {
-    return "seed-2.0-pro";
-  }
-  if (
-    normalized === "seed-2.0-lite" ||
-    normalized === "seedance-2.0-lite" ||
-    normalized === "seed-2-0-lite" ||
-    normalized === "2.0-lite"
-  ) {
-    return "seed-2.0-lite";
-  }
-  if (
-    normalized === "seed-2.0-mini" ||
-    normalized === "seedance-2.0-mini" ||
-    normalized === "seed-2-0-mini" ||
-    normalized === "2.0-mini"
-  ) {
-    return "seed-2.0-mini";
-  }
-  if (normalized === "seedance-2.0-fast" || normalized === "2.0-fast") {
-    return "seedance-2.0-fast";
-  }
-  if (normalized === "seedance-2.0" || normalized === "2.0") {
-    return "seedance-2.0";
-  }
-  return "seedance-1.5-pro";
-};
+): NormalizedSeedanceModel => normalizeSeedanceContainerModel(value);
 
-const isSeedance20ModelValue = (value?: unknown): boolean => {
-  const normalized = normalizeSeedanceModelValue(value);
-  return normalized !== "seedance-1.5-pro";
-};
+const isSeedance20ModelValue = (value?: unknown): boolean =>
+  isSeedance20FamilyModelValue(value);
 
 const getEffectiveViduMaxReferenceImages = (nodeData?: Record<string, any>): number => {
   const mode = String(nodeData?.viduMode || nodeData?.videoMode || "").trim().toLowerCase();
@@ -7541,6 +7501,7 @@ function FlowInner() {
               : "seedance-1.5-pro")
         );
         data.seedanceModel =
+          isNativeSeedanceModelValue(normalizedSeedanceModel) &&
           (rawType === "seedance20Video" || rawType === "seedVideo") &&
           normalizedSeedanceModel === "seedance-1.5-pro"
             ? "seedance-2.0"
@@ -12104,22 +12065,43 @@ function FlowInner() {
     };
   }, []);
 
+  const resolveDynamicModelSpecForNode = React.useCallback(
+    (node?: Node | null): DynamicVideoModelSpec | undefined => {
+      if (!node) return undefined;
+      const nodeData = (node.data || {}) as Record<string, any>;
+      const modelId = normalizeSeedanceModelValue(nodeData.seedanceModel);
+      if (isNativeSeedanceModelValue(modelId)) return undefined;
+      const cached = getCachedDynamicVideoModelCatalog("seedance");
+      return findDynamicCatalogModel(
+        cached?.models,
+        modelId,
+        nodeData.dynamicModelSpec as DynamicVideoModelSpec | undefined
+      );
+    },
+    []
+  );
+
   const resolveSeedanceProfile = React.useCallback(
     (
       node?: Node | null
     ): {
       isSeedance20: boolean;
+      isDynamicModel: boolean;
+      dynamicSpec?: DynamicVideoModelSpec;
       model: NormalizedSeedanceModel;
     } | null => {
       if (!isSeedanceVideoNode(node)) return null;
       const nodeData = (node?.data || {}) as Record<string, any>;
       const model = normalizeSeedanceModelValue(nodeData.seedanceModel);
+      const isDynamicModel = !isNativeSeedanceModelValue(model);
       return {
         isSeedance20: isSeedance20ModelValue(model),
+        isDynamicModel,
+        dynamicSpec: isDynamicModel ? resolveDynamicModelSpecForNode(node) : undefined,
         model,
       };
     },
-    [isSeedanceVideoNode]
+    [isSeedanceVideoNode, resolveDynamicModelSpecForNode]
   );
 
   const inferSeedanceMode = React.useCallback(
@@ -12128,6 +12110,9 @@ function FlowInner() {
       if (!node || !profile) return "text";
 
       const nodeData = (node.data || {}) as Record<string, any>;
+      if (profile.isDynamicModel) {
+        return resolveDynamicModeValue(profile.dynamicSpec, nodeData.seedanceMode) as SeedanceMode;
+      }
       const legacyMode = String(nodeData.seedanceMode || "").trim().toLowerCase();
       if (profile.isSeedance20) {
         if (isSeedance20ModeValue(nodeData.seedanceMode)) {
@@ -12180,6 +12165,15 @@ function FlowInner() {
         };
       }
       const mode = inferSeedanceMode(node);
+      if (profile.isDynamicModel) {
+        const dynamicSpec = resolveDynamicModeHandleSpec(profile.dynamicSpec, mode);
+        return {
+          imageHandleMax: dynamicSpec.imageHandleMax,
+          image2HandleMax: dynamicSpec.image2HandleMax,
+          videoHandleMax: dynamicSpec.videoHandleMax,
+          audioHandleMax: dynamicSpec.audioHandleMax,
+        };
+      }
       if (profile.isSeedance20) {
         const isSeedance25 = profile.model === "seedance-2.5";
         if (["video_editing", "video_extend", "video_reference"].includes(mode)) {
@@ -20677,6 +20671,23 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
               ? "seedance-2.0"
               : "seedance-1.5-pro")
         );
+        const isDynamicSeedanceModel =
+          isSeedanceNode && !isNativeSeedanceModelValue(seedanceModelForRequest);
+        let dynamicModelSpec: DynamicVideoModelSpec | undefined = isDynamicSeedanceModel
+          ? resolveDynamicModelSpecForNode(node)
+          : undefined;
+        if (isDynamicSeedanceModel && !dynamicModelSpec) {
+          try {
+            const loadedCatalog = await getDynamicVideoModelCatalog("seedance");
+            dynamicModelSpec = findDynamicCatalogModel(
+              loadedCatalog.models,
+              seedanceModelForRequest,
+              rawNodeData.dynamicModelSpec as DynamicVideoModelSpec | undefined
+            );
+          } catch {
+            // handled by preflight validation below
+          }
+        }
         const seed2InputTierRaw =
           typeof rawNodeData.seed2InputTier === "string"
             ? rawNodeData.seed2InputTier.trim().toLowerCase()
@@ -20688,8 +20699,24 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
             ? seed2InputTierRaw
             : "gt32k_le128k";
         const isSeedance20Request = isSeedance20ModelValue(seedanceModelForRequest);
-        const seedanceMode = isSeedanceNode ? inferSeedanceMode(node) : undefined;
-        const seedanceModeSpec = isSeedanceNode ? getSeedanceModeSpec(node) : undefined;
+        const seedanceMode = isDynamicSeedanceModel
+          ? resolveDynamicModeValue(dynamicModelSpec, rawNodeData.seedanceMode)
+          : isSeedanceNode
+          ? inferSeedanceMode(node)
+          : undefined;
+        const dynamicHandleSpec = isDynamicSeedanceModel
+          ? resolveDynamicModeHandleSpec(dynamicModelSpec, seedanceMode)
+          : undefined;
+        const seedanceModeSpec = isDynamicSeedanceModel && dynamicHandleSpec
+          ? {
+              imageHandleMax: dynamicHandleSpec.imageHandleMax,
+              image2HandleMax: dynamicHandleSpec.image2HandleMax,
+              videoHandleMax: dynamicHandleSpec.videoHandleMax,
+              audioHandleMax: dynamicHandleSpec.audioHandleMax,
+            }
+          : isSeedanceNode
+          ? getSeedanceModeSpec(node)
+          : undefined;
 
         // 检查是否有视频输入
         const hasVideoInput = currentEdges.some(
@@ -20859,6 +20886,28 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           const omniResolution = String(rawNodeData.resolution || "720P").trim().toUpperCase();
           if (omniResolution === "1080P" && aspectSetting && aspectSetting !== "16:9") {
             failCurrentVideoNode("Gemini Omni Flash 的 1080P 仅支持 16:9 横屏");
+            return;
+          }
+        } else if (isDynamicSeedanceModel) {
+          const dynamicVideoCount = currentEdges.filter(
+            (e) => e.target === nodeId && e.targetHandle === "video"
+          ).length;
+          const dynamicAudioCount = currentEdges.filter(
+            (e) => e.target === nodeId && e.targetHandle === "audio"
+          ).length;
+          const dynamicImage2Count = currentEdges.filter(
+            (e) => e.target === nodeId && e.targetHandle === "image-2"
+          ).length;
+          const validation = validateDynamicVideoInputs(dynamicModelSpec, {
+            mode: seedanceMode,
+            prompt: promptText,
+            imageCount,
+            image2Count: dynamicImage2Count,
+            videoCount: dynamicVideoCount,
+            audioCount: dynamicAudioCount,
+          });
+          if (!validation.valid) {
+            failCurrentVideoNode(validation.message);
             return;
           }
         } else if (isSeedanceNode && seedanceMode && seedanceModeSpec) {
@@ -21145,11 +21194,17 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           }
           return values;
         })();
+        const dynamicConfiguredDurationOptions = isDynamicSeedanceModel
+          ? resolveDynamicDurationOptions(dynamicModelSpec).map((option) => option.value)
+          : ([] as number[]);
         const effectiveConfiguredDurationOptions = (() => {
           // Hailuo 的 UI 与 Run 校验必须消费同一份 new-api 模型目录，不能被后台
           // 通用节点配置中的历史 durations 覆盖。
           if (isHailuoNode) {
             return hailuoConfiguredDurationOptions;
+          }
+          if (isDynamicSeedanceModel) {
+            return dynamicConfiguredDurationOptions;
           }
           if (!(isSeedanceNode && isSeedance20Request)) {
             return configuredDurationOptions;
@@ -21165,7 +21220,7 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
             (value) => value >= SEEDANCE20_DURATIONS[0] && value <= maxDuration
           );
         })();
-        if (isSeedanceNode && typeof clipDuration === "number" && Number.isFinite(clipDuration)) {
+        if (isSeedanceNode && !isDynamicSeedanceModel && typeof clipDuration === "number" && Number.isFinite(clipDuration)) {
           const isSeedance25Request =
             isSeedance20Request && normalizeSeedanceModelValue(rawNodeData.seedanceModel) === "seedance-2.5";
           const seedanceMaxDuration = isSeedance25Request ? 30 : 15;
@@ -21306,7 +21361,7 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
         }
         */
         let seedanceAudioUrlsForAPI: string[] | undefined = undefined;
-        if ((isSeedanceNode && isSeedance20Request) || isHailuoNode) {
+        if ((isSeedanceNode && isSeedance20Request) || isHailuoNode || isDynamicSeedanceModel) {
           const connectedAudioEdges = currentEdges.filter(
             (e) => e.target === nodeId && e.targetHandle === "audio"
           );
@@ -21335,23 +21390,43 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           const seedanceAudioMax = isSeedance25Request
             ? SEEDANCE25_REFERENCE_AUDIO_MAX
             : SEEDANCE20_REFERENCE_AUDIO_MAX;
-          const audioMax = isHailuoNode ? Number(hailuoInputs.maxAudios || 0) : seedanceAudioMax;
+          const audioMax = isHailuoNode
+            ? Number(hailuoInputs.maxAudios || 0)
+            : isDynamicSeedanceModel
+            ? Number(dynamicHandleSpec?.audioHandleMax || 0)
+            : seedanceAudioMax;
           if (connectedAudioUrls.length > audioMax) {
-            failCurrentVideoNode(`${isHailuoNode ? "Hailuo" : "Seedance 2.0"} 音频参考数量超限`);
+            failCurrentVideoNode(
+              `${
+                isHailuoNode
+                  ? "Hailuo"
+                  : isDynamicSeedanceModel
+                  ? dynamicModelSpec?.label || seedanceModelForRequest
+                  : "Seedance 2.0"
+              } 音频参考数量超限`
+            );
             return;
           }
 
           seedanceAudioUrlsForAPI =
             connectedAudioUrls.length > 0
               ? connectedAudioUrls.slice(0, audioMax)
-              : Array.isArray(rawNodeData.audioUrls) && rawNodeData.audioUrls.length > 0
+              : !isDynamicSeedanceModel &&
+                Array.isArray(rawNodeData.audioUrls) &&
+                rawNodeData.audioUrls.length > 0
               ? rawNodeData.audioUrls.slice(0, seedanceAudioMax)
               : undefined;
         }
 
         let referenceVideoUrl: string | undefined = undefined;
         let referenceVideoUrls: string[] = [];
-        if (isHailuoNode || isOmniFlashExtNode || provider === "kling-o3" || (isSeedanceNode && isSeedance20Request)) {
+        if (
+          isHailuoNode ||
+          isOmniFlashExtNode ||
+          provider === "kling-o3" ||
+          (isSeedanceNode && isSeedance20Request) ||
+          isDynamicSeedanceModel
+        ) {
           const videoEdges = currentEdges.filter(
             (e) => e.target === nodeId && e.targetHandle === "video"
           );
@@ -21401,6 +21476,8 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           referenceVideoUrls = Array.from(new Set(resolvedVideoUrls));
           if (isHailuoNode) {
             referenceVideoUrls = referenceVideoUrls.slice(0, Number(hailuoInputs.maxVideos || 0));
+          } else if (isDynamicSeedanceModel) {
+            referenceVideoUrls = referenceVideoUrls.slice(0, Number(dynamicHandleSpec?.videoHandleMax || 0));
           } else if (isSeedanceNode && isSeedance20Request) {
             referenceVideoUrls = referenceVideoUrls.slice(
               0,
@@ -21621,6 +21698,7 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
                 provider === "vidu" ||
                 provider === "viduq3-pro" ||
                 provider === "doubao" ||
+                provider === "new-api" ||
                 provider === "kling" ||
                 provider === "kling-2.6" ||
                 provider === "kling-o3"
@@ -22035,6 +22113,33 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
                       ? rawNodeData.generateAudio
                       : true,
                 }
+              : isDynamicSeedanceModel
+              ? {
+                  managedModelKey: dynamicModelSpec?.key || seedanceModelForRequest,
+                  vendorKey: "new_api",
+                  platformKey: "new_api",
+                  channelTier: "default" as const,
+                  prompt: finalPrompt || undefined,
+                  referenceImages:
+                    referenceImageUrls.length > 0 ? referenceImageUrls : undefined,
+                  referenceVideos:
+                    referenceVideoUrls.length > 0 ? referenceVideoUrls : undefined,
+                  audioUrls: seedanceAudioUrlsForAPI,
+                  duration: durationForAPI,
+                  aspectRatio: aspectRatioForAPI,
+                  resolution:
+                    typeof rawNodeData.resolution === "string" &&
+                    rawNodeData.resolution.trim()
+                      ? rawNodeData.resolution.trim()
+                      : undefined,
+                  provider: "new-api" as VideoProvider,
+                  videoMode: seedanceMode || undefined,
+                  generateAudio: supportsDynamicAudioToggle(dynamicModelSpec).supported
+                    ? typeof rawNodeData.generateAudio === "boolean"
+                      ? rawNodeData.generateAudio
+                      : supportsDynamicAudioToggle(dynamicModelSpec).defaultValue
+                    : undefined,
+                }
               : provider === "doubao"
               ? {
                   ...managedRoutePayload,
@@ -22237,7 +22342,11 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           if (!createdTaskId) {
             throw new Error("视频任务创建失败：未返回有效任务 ID");
           }
-          const videoTaskProvider = (createResult.provider || provider) as VideoProvider;
+          const effectiveTaskProvider = (
+            createResult.provider ||
+            (isDynamicSeedanceModel ? "new-api" : provider)
+          ) as VideoProvider;
+          const videoTaskProvider = effectiveTaskProvider;
           recoveredVideoTaskIdsRef.current.add(createdTaskId);
           setNodes((current) =>
             current.map((item) =>
@@ -22261,7 +22370,7 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
 
           console.log("✅ [Flow] Video task created", {
             nodeId,
-            provider,
+            provider: effectiveTaskProvider,
             taskId: createdTaskId,
           });
 
@@ -22315,7 +22424,7 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
               }
 
               const queryResult = await queryVideoTask(
-                (createResult.provider || provider) as VideoProvider,
+                effectiveTaskProvider,
                 createResult.taskId
               );
               consecutiveQueryErrors = 0;
@@ -24979,6 +25088,7 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
       language,
       pollHappyhorseTask,
       recordFlowVideoHistory,
+      resolveDynamicModelSpecForNode,
       rf,
       setNodes,
       uploadImageToStableUrl,

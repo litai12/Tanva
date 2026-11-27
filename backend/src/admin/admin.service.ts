@@ -180,6 +180,8 @@ const API_USAGE_MODEL_NODES: ApiUsageModelNode[] = [
   { key: 'prompt', name: 'GEMINI PROMPT OPTIMIZE / STORYBOARD TEXT' },
   { key: 'seedance', name: 'SEEDANCE 1.5 / SEEDANCE 2.0 / SEEDANCE 2.5 / SEED 2.0 VIDEO' },
   { key: 'hailuo', name: 'MINIMAX H3 VIDEO' },
+  { key: 'magi', name: 'MAGI 2 VIDEO' },
+  { key: 'new-api-video', name: 'NEW-API DYNAMIC VIDEO' },
   { key: 'kling', name: 'KLING 2.6 / KLING 3.0 / KLING O1-O3 VIDEO' },
   { key: 'vidu', name: 'VIDU Q2 / VIDU Q3 VIDEO' },
   { key: 'wan', name: 'WAN 2.6 / WAN 2.7 / WAN 3.0 VIDEO' },
@@ -430,6 +432,13 @@ export class AdminService {
       key = 'wan';
     } else if (serviceType.includes('happyhorse') || search.includes('happyhorse')) {
       key = 'happyhorse';
+    } else if (
+      serviceType === 'new-api-video' &&
+      this.includesAny(search, ['magi-2', 'magi'])
+    ) {
+      key = 'magi';
+    } else if (serviceType === 'new-api-video') {
+      key = 'new-api-video';
     } else if (
       serviceType === 'doubao-video' ||
       this.includesAny(search, [

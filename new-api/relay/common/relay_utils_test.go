@@ -118,3 +118,36 @@ func TestValidateMultipartTaskRequestCapturesInputReferenceFile(t *testing.T) {
 	require.Len(t, parsed.Images, 1)
 	require.Equal(t, parsed.InputReference, parsed.Images[0])
 }
+
+func TestTaskSubmitReqUnmarshalMagi2Fields(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{
+		"model":"magi-2",
+		"video_generation_mode":"first_frame_image_to_video",
+		"prompt":"smooth push in",
+		"image_urls":["https://cdn.example.com/first.jpg"],
+		"last_frame_url":"https://cdn.example.com/last.jpg",
+		"video_urls":["https://cdn.example.com/ref.mp4"],
+		"audio_urls":["https://cdn.example.com/ref.wav"],
+		"generate_audio":false,
+		"seed":0,
+		"duration":6,
+		"resolution":"1080p",
+		"aspect_ratio":"16:9"
+	}`)
+
+	var req TaskSubmitReq
+	require.NoError(t, tanvasMartcommon.Unmarshal(raw, &req))
+	normalizeTaskSubmitReq(&req)
+
+	require.Equal(t, "first_frame_image_to_video", req.VideoGenerationMode)
+	require.Equal(t, []string{"https://cdn.example.com/first.jpg"}, req.Images)
+	require.Equal(t, "https://cdn.example.com/last.jpg", req.LastFrameURL)
+	require.Equal(t, []string{"https://cdn.example.com/ref.mp4"}, req.VideoUrls)
+	require.Equal(t, []string{"https://cdn.example.com/ref.wav"}, req.ReferenceAudios)
+	require.NotNil(t, req.GenerateAudio)
+	require.False(t, *req.GenerateAudio)
+	require.NotNil(t, req.Seed)
+	require.Equal(t, int64(0), *req.Seed)
+}

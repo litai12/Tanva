@@ -6,7 +6,7 @@
 
 - 提交：`POST https://toapis.com/v1/videos/generations`
 - 查询：`GET https://toapis.com/v1/videos/generations/{task_id}`
-- 中国大陆渠道使用同一路径的 `https://toapis.xyz` Base URL。
+- 中国大陆渠道使用同一路径的 `https://toapis.cn` 或 `https://toapis.xyz` Base URL。
 - 响应：OpenAI 风格 flat `generation.task`，状态为 `queued`、`in_progress`、`completed`、`failed`
 - 输入图片/视频必须是公网 URL，不接受裸 base64
 
@@ -19,6 +19,7 @@
 | Grok Video | `grok-video-1.5-preview`, `grok-video-3` |
 | HappyHorse | `happyhorse-1.1` |
 | Kling | `kling-v2-6`, `kling-3.0-turbo`, `kling-v3`, `kling-v3-omni`, `kling-video-o1` |
+| MAGI-2 | `magi-2` |
 | MiniMax Hailuo | `MiniMax-Hailuo-02`, `MiniMax-Hailuo-2.3`, `MiniMax-Hailuo-2.3-Fast` |
 | Seedance 2 | `seedance-2`, `seedance-2-fast`, `seedance-2-mini` |
 | Sora 2 | `sora-2-official`, `sora-2-vvip` |

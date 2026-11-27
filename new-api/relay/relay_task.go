@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -265,13 +266,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}
 
-	// 10. 返回 OtherRatios 给下游（header 必须在 DoResponse 写 body 之前设置）
+	// 10. 返回 OtherRatios 与单轨实扣积分给下游（header 必须在 DoResponse 写 body 之前设置）
 	otherRatios := info.PriceData.OtherRatios
 	if otherRatios == nil {
 		otherRatios = map[string]float64{}
 	}
 	ratiosJSON, _ := common.Marshal(otherRatios)
 	c.Header("X-New-Api-Other-Ratios", string(ratiosJSON))
+	ensureTaskConsumedCreditsHeader(c, info)
 
 	// 11. 解析响应
 	upstreamTaskID, taskData, taskErr := adaptor.DoResponse(c, resp, info)
@@ -320,6 +322,27 @@ func recalcQuotaFromRatios(info *relaycommon.RelayInfo, ratios map[string]float6
 		}
 	}
 	return int(result)
+}
+
+// ensureTaskConsumedCreditsHeader emits a fallback X-NewApi-Consumed-Credits header
+// derived from the pre-consumed gateway quota when the task adaptor did not set one
+// explicitly. This ensures future SQL-only dynamic video models are never billed 0
+// by single-track gateway consumers.
+func ensureTaskConsumedCreditsHeader(c *gin.Context, info *relaycommon.RelayInfo) {
+	if c == nil || c.Writer == nil || info == nil {
+		return
+	}
+	if strings.TrimSpace(c.Writer.Header().Get("X-NewApi-Consumed-Credits")) != "" {
+		return
+	}
+	if info.PriceData.FreeModel || info.PriceData.Quota <= 0 || common.QuotaPerUnit <= 0 {
+		return
+	}
+	credits := int(math.Ceil((float64(info.PriceData.Quota)/common.QuotaPerUnit)*100.0 - 1e-9))
+	if credits < 1 {
+		credits = 1
+	}
+	c.Header("X-NewApi-Consumed-Credits", strconv.Itoa(credits))
 }
 
 var fetchRespBuilders = map[int]func(c *gin.Context) (respBody []byte, taskResp *dto.TaskError){

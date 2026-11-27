@@ -832,6 +832,9 @@ export class NodeConfigService {
 
     const metadata = {
       ...(config.metadata && typeof config.metadata === 'object' ? config.metadata : {}),
+      ...(isSeedance20
+        ? { catalogEndpoint: '/api/ai/video-providers/models?container=seedance' }
+        : {}),
       ...buildVodNodeMetadata(
         {
           type: 'doubaoVideo',
@@ -1566,6 +1569,7 @@ export class NodeConfigService {
         priceYuan: SEEDANCE20_DEFAULT_PRICE_YUAN,
         description: 'Seedance 2.0视频生成，走火山方舟模型管理',
         metadata: {
+          catalogEndpoint: '/api/ai/video-providers/models?container=seedance',
           ...buildVodNodeMetadata(
             {
               type: 'doubaoVideo',
@@ -2343,6 +2347,7 @@ export class NodeConfigService {
         priceYuan: SEEDANCE20_DEFAULT_PRICE_YUAN,
         description: 'Seedance 2.0视频生成，走火山方舟模型管理',
         metadata: {
+          catalogEndpoint: '/api/ai/video-providers/models?container=seedance',
           ...buildVodNodeMetadata(
             {
               type: 'doubaoVideo',

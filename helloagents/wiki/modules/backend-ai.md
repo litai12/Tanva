@@ -3,6 +3,13 @@
 ## 作用
 - 提供图像生成/编辑/融合/分析、文本对话、背景移除�?D�?D、图片扩展、视频生成、Paper.js/向量化等能力�?
 
+## 2026-11-27 new-api 动态视频目录与 Magi 2（ToAPIs）
+
+- **单一数据源目录**：`GET /api/ai/video-providers/models?container=seedance[&refresh=true]`（实现见 `backend/src/ai/services/dynamic-video-catalog.ts`）并行请求 `new-api` 的 `GET /api/models/list?enabled=true` 与 `GET /api/pricing`（30s TTL 缓存 + 并发合并），返回 `{ container, source: 'new-api', fetchedAt, models }`，按 `CREDITS_PER_YUAN = 100` 产出 `unitPrices` 与 `specCredits`。
+- **同模型跨渠道去重与容器隔离**：按小写规范名合并同一模型在多渠道/多分组/大小写变体下的记录，并过滤 `-official` 重复别名；`container=seedance` 仅暴露适合 Seedance 容器承载的动态视频模型，排除原生 Seedance（含空格形态 `Seedance 2.0` / `Seedance 2.0 Fast`）、专用节点模型（`kling*`、`vidu*`、`wan*`、`hailuo*`、`minimax-hailuo*`、`veo*`、`sora*`、`gemini-omni-flash`/`gemini_omni_flash`、`omni-flash*`、`happyhorse*`、`volc-enhance*`、`tencent-vod*`、`grok-video*`）与 `*-apimart` 渠道路由别名。
+- **通用执行与单轨网关计费**：`VideoProviderRequestDto` 支持 `provider: 'new-api'`（透传 `managedModelKey`、`videoMode`、`duration`、`resolution`、`aspectRatio`、`generateAudio`、`seed` 与 OSS 远程媒体 URL，跳过 Seedance/VolcEngine 审核与 `forceVod`）；`POST /api/ai/generate-video-provider` 校验模型启用后经 `withCreditsFromGateway(..., 'new-api-video', { deferSettlement: true })` 按 `X-NewApi-Consumed-Credits` 实扣；`POST /api/credits/preview` 支持 `serviceType: 'new-api-video'` 实时目录报价；`GET /api/ai/video-task/:provider/:taskId` 与 `NewApiVideoTaskReconciliationService` 对全部 `newapi:`/`newapivod:` 任务统一执行终态收敛、OSS 转存回填与全局历史写入。
+- **Magi 2（ToAPIs）**：成本 `¥0.56/s × 1.5 = ¥0.84/s`（`84 积分/秒`，5s=420 / 10s=840 / 30s=2520，1080p，3 种模式，音频开关与参考素材不额外计费）；SQL 补丁为 `new-api/patches/2026-11-27/001-add-magi-2-toapis.sql`，`oss.service.ts` 放行 `toapis.com/.cn/.xyz`，`admin.service.ts` 归类 `magi` / `new-api-video` 统计桶，`node-config.service.ts` 在 `seedance20Video.metadata` 中声明 `catalogEndpoint: '/api/ai/video-providers/models?container=seedance'`。
+
 ## 2026-09-25 火山素材项目对齐
 
 - 101 的 Ark 视频生成通道使用 `beq` 项目。后端 `VOLC_ARK_PROJECT_NAME` 未配置时默认 `beq`，使参考图片、视频、音频与真人认证新素材都在同一项目创建；若显式配置，必须与生成 API Key 所属项目一致。只更换 new-api 通道素材 AK/SK 不会改变视频提交的 API Key 所属项目。
@@ -68,7 +75,7 @@
 - `POST analyze-image` / `text-chat`
 - `POST remove-background`（含 public 变体�? `GET background-removal-info`
 - `POST convert-2d-to-3d`（兼容同步接口）/ `POST convert-2d-to-3d-async` / `GET convert-2d-to-3d/task/:taskId` / `expand-image`
-- `POST generate-video` / `generate-video-provider` / `GET video-task/:provider/:taskId`
+- `POST generate-video` / `generate-video-provider` / `GET video-task/:provider/:taskId` / `GET video-providers/models?container=seedance` / `GET video-providers/hailuo/models`
 - `POST video-task-success` / `POST video-task-refund`（异步视频任务前端轮询后的成功/失败回写；Hailuo 查询终态也会按 taskId 自动幂等结算；Seedance/new-api 另有每分钟服务端补偿并在查询终态时自动结算）
 - `POST generate-paperjs` / `img2vector`
 - `GET veo/models` / `POST veo/generate`

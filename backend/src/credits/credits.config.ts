@@ -387,6 +387,12 @@ export const CREDIT_PRICING_CONFIG = {
     creditsPerCall: 600,
     description: '使用Seedance 1.5 Pro 生成视频',
   },
+  'new-api-video': {
+    serviceName: 'new-api 动态视频',
+    provider: 'new-api',
+    creditsPerCall: 0,
+    description: '经 new-api 网关动态路由的视频模型（按网关实时目录与实际用量结算）',
+  },
   'video-to-gif': {
     serviceName: '视频转GIF',
     provider: 'ffmpeg',

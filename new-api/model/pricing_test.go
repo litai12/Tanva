@@ -3,6 +3,8 @@ package model
 import (
 	"math"
 	"testing"
+
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
 func TestBuildParamPricingForSeedance(t *testing.T) {
@@ -350,6 +352,112 @@ func TestGPTImage25ToapisPricingAndIdentity(t *testing.T) {
 			if got[i] != want[i] {
 				t.Fatalf("%s tier %d differs from GPT Image 2", name, i)
 			}
+		}
+	}
+}
+
+func TestExtractDurationOptionsSupportsMinMaxRangeAndCap(t *testing.T) {
+	meta := &Model{
+		ModelName: "magi-2",
+		ParamsDef: `[{"key":"duration","type":"number","default":5,"min":4,"max":30,"step":1}]`,
+	}
+	got := extractDurationOptions(meta)
+	if len(got) != 27 || got[0] != 4 || got[len(got)-1] != 30 {
+		t.Fatalf("durations = %v, want 4..30", got)
+	}
+
+	capped := extractDurationOptions(&Model{
+		ModelName: "long-video",
+		ParamsDef: `[{"key":"duration","type":"number","min":5,"max":90,"step":5}]`,
+	})
+	if len(capped) != 12 || capped[0] != 5 || capped[len(capped)-1] != 60 {
+		t.Fatalf("capped durations = %v, want 5..60 step 5", capped)
+	}
+}
+
+func TestBuildParamPricingForMagi2TracksLiveModelPrice(t *testing.T) {
+	priceBefore := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() {
+		_ = ratio_setting.UpdateModelPriceByJSONString(priceBefore)
+	})
+	if err := ratio_setting.UpdateModelPriceByJSONString(`{"magi-2":0.84}`); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := &Model{
+		ModelName: "magi-2",
+		Kind:      "video",
+		ParamsDef: `[
+			{"key":"duration","type":"number","default":5,"min":4,"max":30,"step":1},
+			{"key":"resolution","type":"enum","default":"1080p","options":[{"value":"1080p","label":"1080P"}]}
+		]`,
+	}
+	pricing := buildParamPricing("magi-2", meta)
+	if pricing == nil {
+		t.Fatal("expected param pricing for magi-2")
+	}
+	if pricing.Currency != "CNY" || pricing.BillingMode != "linear_by_duration_and_resolution" {
+		t.Fatalf("unexpected header: %+v", pricing)
+	}
+	if len(pricing.UnitPrices) != 1 || pricing.UnitPrices[0].Resolution != "1080p" || math.Abs(pricing.UnitPrices[0].CnyPerSecond-0.84) > 1e-9 {
+		t.Fatalf("unit_prices = %+v", pricing.UnitPrices)
+	}
+	if len(pricing.Results) != 27 {
+		t.Fatalf("len(results) = %d, want 27 (4..30s)", len(pricing.Results))
+	}
+	for _, r := range pricing.Results {
+		if r.SpecKey == "video:1080p:5s" && math.Abs(r.PriceCNY-4.20) > 1e-9 {
+			t.Fatalf("5s price = %v, want 4.20", r.PriceCNY)
+		}
+		if r.SpecKey == "video:1080p:30s" && math.Abs(r.PriceCNY-25.20) > 1e-9 {
+			t.Fatalf("30s price = %v, want 25.20", r.PriceCNY)
+		}
+	}
+
+	// Updating options.ModelPrice must immediately reflect in UnitPrices and Results.
+	if err := ratio_setting.UpdateModelPriceByJSONString(`{"magi-2":1.00}`); err != nil {
+		t.Fatal(err)
+	}
+	updated := buildParamPricing("magi-2", meta)
+	if updated == nil || len(updated.UnitPrices) != 1 || math.Abs(updated.UnitPrices[0].CnyPerSecond-1.00) > 1e-9 {
+		t.Fatalf("updated unit_prices = %+v", updated)
+	}
+}
+
+func TestBuildParamPricingForDynamicFutureVideoModel(t *testing.T) {
+	priceBefore := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() {
+		_ = ratio_setting.UpdateModelPriceByJSONString(priceBefore)
+	})
+	if err := ratio_setting.UpdateModelPriceByJSONString(`{"future-vid-x":0.60}`); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := &Model{
+		ModelName: "future-vid-x",
+		Kind:      "video",
+		ParamsDef: `[
+			{"key":"duration","type":"number","min":4,"max":8,"step":2},
+			{"key":"resolution","type":"enum","options":[{"value":"720p","label":"720P"},{"value":"1080p","label":"1080P"}]},
+			{"key":"billing","type":"object","metadata":{"billingMode":"linear_by_duration_and_resolution","cnyPerSecondByResolution":{"720p":0.60,"1080p":1.20}}}
+		]`,
+	}
+	pricing := buildParamPricing("future-vid-x", meta)
+	if pricing == nil {
+		t.Fatal("expected dynamic param pricing for future-vid-x")
+	}
+	if len(pricing.UnitPrices) != 2 {
+		t.Fatalf("unit_prices = %+v, want 2", pricing.UnitPrices)
+	}
+	if len(pricing.Results) != 6 {
+		t.Fatalf("len(results) = %d, want 6 (2 resolutions x 3 durations)", len(pricing.Results))
+	}
+	for _, r := range pricing.Results {
+		if r.SpecKey == "video:720p:6s" && math.Abs(r.PriceCNY-3.60) > 1e-9 {
+			t.Fatalf("video:720p:6s = %v, want 3.60", r.PriceCNY)
+		}
+		if r.SpecKey == "video:1080p:8s" && math.Abs(r.PriceCNY-9.60) > 1e-9 {
+			t.Fatalf("video:1080p:8s = %v, want 9.60", r.PriceCNY)
 		}
 	}
 }

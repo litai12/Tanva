@@ -299,7 +299,7 @@ func normalizeTaskSubmitReq(req *TaskSubmitReq) {
 		return
 	}
 
-	imageCandidates := make([]string, 0, 1+len(req.Images)+len(req.Urls)+len(req.ReferenceImages))
+	imageCandidates := make([]string, 0, 1+len(req.Images)+len(req.ImageUrls)+len(req.Urls)+len(req.ReferenceImages))
 	if strings.TrimSpace(req.Image) != "" {
 		imageCandidates = append(imageCandidates, req.Image)
 	}
@@ -307,6 +307,7 @@ func normalizeTaskSubmitReq(req *TaskSubmitReq) {
 		imageCandidates = append(imageCandidates, req.InputReference)
 	}
 	imageCandidates = append(imageCandidates, req.Images...)
+	imageCandidates = append(imageCandidates, req.ImageUrls...)
 	imageCandidates = append(imageCandidates, req.Urls...)
 	imageCandidates = append(imageCandidates, req.ReferenceImages...)
 	req.Images = uniqueNonEmptyStrings(imageCandidates)

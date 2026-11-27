@@ -11,7 +11,10 @@ import (
 
 // GetModelList returns all non-deleted models with every field including kind/capabilities/params_def.
 // GET /api/models/list  —  TryUserAuth (anonymous access allowed)
-// Used by internal services (e.g. hono-api) to replace direct SQL access.
+// Used by internal services (e.g. hono-api / Tanvas backend) to replace direct SQL access.
+//
+// Optional ?enabled=true restricts results to canonical models that ALSO have at
+// least one enabled ability bound to an active channel with a non-empty key.
 //
 // Optional ?require_video_spec=true filters out video models that lack a
 // `resolution` enum in params_def. Without resolution options, the consumer
@@ -28,10 +31,63 @@ func GetModelList(c *gin.Context) {
 		return
 	}
 	canonical := buildCanonicalModelList(models)
+	if strings.EqualFold(strings.TrimSpace(c.Query("enabled")), "true") {
+		filtered, err := filterModelsWithEnabledChannelAbility(canonical)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		canonical = filtered
+	}
 	if strings.EqualFold(strings.TrimSpace(c.Query("require_video_spec")), "true") {
 		canonical = filterVideoModelsWithSpecPricing(canonical)
 	}
 	common.ApiSuccess(c, canonical)
+}
+
+// filterModelsWithEnabledChannelAbility keeps only canonical models that have
+// at least one enabled ability bound to an enabled channel with a non-empty key.
+func filterModelsWithEnabledChannelAbility(models []model.Model) ([]model.Model, error) {
+	if len(models) == 0 {
+		return models, nil
+	}
+	var abilityModels []string
+	if err := model.DB.Table("abilities").
+		Joins("JOIN channels ON abilities.channel_id = channels.id").
+		Where("abilities.enabled = ? AND channels.status = ? AND TRIM(COALESCE(channels.key, '')) <> ''",
+			true, common.ChannelStatusEnabled).
+		Distinct("abilities.model").
+		Pluck("abilities.model", &abilityModels).Error; err != nil {
+		return nil, err
+	}
+	if len(abilityModels) == 0 {
+		return []model.Model{}, nil
+	}
+	enabledSet := make(map[string]struct{}, len(abilityModels)*2)
+	for _, raw := range abilityModels {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		enabledSet[strings.ToLower(trimmed)] = struct{}{}
+		if canonical := model.CanonicalModelKey(trimmed); canonical != "" {
+			enabledSet[strings.ToLower(canonical)] = struct{}{}
+		}
+	}
+	out := make([]model.Model, 0, len(models))
+	seen := make(map[string]struct{}, len(models))
+	for i := range models {
+		canonical := model.CanonicalModelKey(models[i].ModelName)
+		lowerKey := strings.ToLower(canonical)
+		if _, dup := seen[lowerKey]; dup {
+			continue
+		}
+		if _, ok := enabledSet[lowerKey]; ok {
+			seen[lowerKey] = struct{}{}
+			out = append(out, models[i])
+		}
+	}
+	return out, nil
 }
 
 // filterVideoModelsWithSpecPricing drops video models whose params_def lacks a

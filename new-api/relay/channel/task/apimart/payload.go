@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -64,6 +68,14 @@ func isGeminiOmniFlashModel(name string) bool {
 	return base == "gemini_omni_flash" || base == "gemini-omni-flash"
 }
 
+func isMagi2Model(name string) bool {
+	base := strings.ToLower(strings.TrimSpace(name))
+	for _, suffix := range []string{"-toapis", "-apimart", "-suchuang", "-all"} {
+		base = strings.TrimSuffix(base, suffix)
+	}
+	return base == "magi-2"
+}
+
 // aspectRatioToken resolves a ratio token (e.g. "16:9") for the request.
 // Prefers the explicit aspect_ratio; otherwise derives it from a "WxH" size
 // string (the hono-api gateway emits pixel sizes like "1920x1080"). Returns
@@ -114,14 +126,18 @@ type VideoListItem struct {
 // needing to enumerate every variant.
 type SubmitPayload struct {
 	Model                     string                          `json:"model"`
+	VideoGenerationMode       string                          `json:"video_generation_mode,omitempty"`
 	Prompt                    string                          `json:"prompt,omitempty"`
 	Size                      string                          `json:"size,omitempty"`
 	Resolution                string                          `json:"resolution,omitempty"`
 	AspectRatio               string                          `json:"aspect_ratio,omitempty"`
 	Duration                  int                             `json:"duration,omitempty"`
+	GenerateAudio             *bool                           `json:"generate_audio,omitempty"`
 	N                         int                             `json:"n,omitempty"`
 	ImageUrls                 []string                        `json:"image_urls,omitempty"`
+	LastFrameURL              string                          `json:"last_frame_url,omitempty"`
 	VideoUrls                 []string                        `json:"video_urls,omitempty"`
+	AudioUrls                 []string                        `json:"audio_urls,omitempty"`
 	VideoList                 []VideoListItem                 `json:"video_list,omitempty"`
 	GenerationType            string                          `json:"generation_type,omitempty"`
 	Watermark                 *bool                           `json:"watermark,omitempty"`
@@ -181,6 +197,9 @@ func BuildSubmitPayload(req *relaycommon.TaskSubmitReq) (*SubmitPayload, error) 
 	}
 	if isOmniFlashExtModel(req.Model) {
 		return buildOmniFlashExtPayload(req)
+	}
+	if isMagi2Model(req.Model) {
+		return buildMagi2Payload(req)
 	}
 	p := &SubmitPayload{
 		Model:       req.Model,
@@ -517,6 +536,352 @@ func buildOmniFlashExtPayload(req *relaycommon.TaskSubmitReq) (*SubmitPayload, e
 	}
 
 	return p, nil
+}
+
+var magi2AllowedAspectRatios = map[string]bool{
+	"21:9": true,
+	"16:9": true,
+	"4:3":  true,
+	"1:1":  true,
+	"3:4":  true,
+	"9:16": true,
+}
+
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && strings.TrimSpace(u.Host) != ""
+}
+
+func boolFromMap(m map[string]interface{}, keys ...string) (*bool, bool) {
+	if m == nil {
+		return nil, false
+	}
+	for _, key := range keys {
+		raw, exists := m[key]
+		if !exists || raw == nil {
+			continue
+		}
+		if b, ok := raw.(bool); ok {
+			return &b, true
+		}
+	}
+	return nil, false
+}
+
+func int64FromMap(m map[string]interface{}, keys ...string) (*int64, bool, error) {
+	if m == nil {
+		return nil, false, nil
+	}
+	for _, key := range keys {
+		raw, exists := m[key]
+		if !exists || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case int64:
+			return &v, true, nil
+		case int:
+			iv := int64(v)
+			return &iv, true, nil
+		case float64:
+			if math.Trunc(v) != v {
+				return nil, true, fmt.Errorf("magi-2: %s must be an integer", key)
+			}
+			iv := int64(v)
+			return &iv, true, nil
+		case json.Number:
+			iv, err := v.Int64()
+			if err != nil {
+				return nil, true, fmt.Errorf("magi-2: %s must be an integer", key)
+			}
+			return &iv, true, nil
+		default:
+			return nil, true, fmt.Errorf("magi-2: %s must be an integer", key)
+		}
+	}
+	return nil, false, nil
+}
+
+func resolveMagi2Mode(req *relaycommon.TaskSubmitReq) (string, error) {
+	candidates := []string{
+		req.VideoGenerationMode,
+		req.Mode,
+		stringFromMetadata(req.Metadata, "video_generation_mode", "videoMode", "video_mode", "mode"),
+		stringFromMetadata(req.ProviderOptions, "video_generation_mode", "videoMode", "video_mode", "mode"),
+	}
+	rawMode := ""
+	for _, c := range candidates {
+		if trimmed := strings.TrimSpace(c); trimmed != "" {
+			rawMode = trimmed
+			break
+		}
+	}
+	switch strings.ToLower(rawMode) {
+	case "", "text_to_video", "text", "t2v":
+		return "text_to_video", nil
+	case "first_frame_image_to_video", "first_frame", "start_end", "first_last_frame", "image", "i2v":
+		return "first_frame_image_to_video", nil
+	case "reference_to_video", "reference", "reference_images", "multimodal_reference", "r2v":
+		return "reference_to_video", nil
+	default:
+		return "", fmt.Errorf("magi-2: unsupported video_generation_mode %q", rawMode)
+	}
+}
+
+// buildMagi2Payload constructs the strict flat-JSON submit body required by
+// ToAPIs MAGI-2 (POST /v1/videos/generations).
+// Doc: https://docs.toapis.com/docs/zh/api-reference/videos/magi-2/generation
+//
+// MAGI-2 rejects unknown keys, nested wrappers (metadata/options/input/config),
+// legacy aliases (size/seconds/ratio/audio/watermark), empty arrays, and data URIs.
+// Every field emitted here belongs strictly to the documented flat whitelist.
+func buildMagi2Payload(req *relaycommon.TaskSubmitReq) (*SubmitPayload, error) {
+	if req == nil {
+		return nil, fmt.Errorf("magi-2: nil task request")
+	}
+
+	prompt := strings.TrimSpace(req.Prompt)
+	promptLen := utf8.RuneCountInString(prompt)
+	if promptLen == 0 {
+		return nil, fmt.Errorf("magi-2: prompt is required")
+	}
+	if promptLen > 8000 {
+		return nil, fmt.Errorf("magi-2: prompt exceeds 8000 characters (got %d)", promptLen)
+	}
+
+	mode, err := resolveMagi2Mode(req)
+	if err != nil {
+		return nil, err
+	}
+
+	duration := req.Duration
+	if duration == 0 && strings.TrimSpace(req.Seconds) != "" {
+		parsed, parseErr := strconv.Atoi(strings.TrimSpace(req.Seconds))
+		if parseErr != nil {
+			return nil, fmt.Errorf("magi-2: duration must be an integer between 4 and 30")
+		}
+		duration = parsed
+	}
+	if duration == 0 && req.Metadata != nil {
+		if d, ok, derr := int64FromMap(req.Metadata, "duration"); derr != nil {
+			return nil, derr
+		} else if ok && d != nil {
+			duration = int(*d)
+		}
+	}
+	if duration == 0 {
+		duration = 5
+	}
+	if duration < 4 || duration > 30 {
+		return nil, fmt.Errorf("magi-2: duration must be between 4 and 30 seconds (got %d)", duration)
+	}
+
+	resolution := strings.ToLower(strings.TrimSpace(req.Resolution))
+	if resolution == "" {
+		resolution = strings.ToLower(stringFromMetadata(req.Metadata, "resolution"))
+	}
+	if resolution == "" {
+		resolution = "1080p"
+	}
+	if resolution != "1080p" {
+		return nil, fmt.Errorf("magi-2: only resolution 1080p is supported (got %q)", resolution)
+	}
+
+	aspectRatio := strings.TrimSpace(aspectRatioToken(req))
+	if aspectRatio == "" {
+		aspectRatio = strings.TrimSpace(stringFromMetadata(req.ProviderOptions, "aspect_ratio", "aspectRatio"))
+	}
+	switch strings.ToLower(aspectRatio) {
+	case "", "auto", "adaptive":
+		if mode == "first_frame_image_to_video" {
+			aspectRatio = ""
+		} else {
+			aspectRatio = "16:9"
+		}
+	default:
+		if !magi2AllowedAspectRatios[aspectRatio] {
+			return nil, fmt.Errorf("magi-2: unsupported aspect_ratio %q", aspectRatio)
+		}
+	}
+
+	generateAudio := true
+	if req.GenerateAudio != nil {
+		generateAudio = *req.GenerateAudio
+	} else if b, ok := boolFromMap(req.Metadata, "generate_audio", "generateAudio"); ok {
+		generateAudio = *b
+	} else if b, ok := boolFromMap(req.ProviderOptions, "generate_audio", "generateAudio"); ok {
+		generateAudio = *b
+	}
+
+	var seed *int64
+	if req.Seed != nil {
+		v := *req.Seed
+		seed = &v
+	} else if v, ok, serr := int64FromMap(req.Metadata, "seed"); serr != nil {
+		return nil, serr
+	} else if ok {
+		seed = v
+	} else if v, ok, serr := int64FromMap(req.ProviderOptions, "seed"); serr != nil {
+		return nil, serr
+	} else if ok {
+		seed = v
+	}
+	if seed != nil && (*seed < 0 || *seed > 2147483647) {
+		return nil, fmt.Errorf("magi-2: seed must be between 0 and 2147483647 (got %d)", *seed)
+	}
+
+	images := make([]string, 0, len(req.Images)+len(req.ImageUrls)+len(req.ReferenceImages))
+	images = append(images, req.Images...)
+	images = append(images, req.ImageUrls...)
+	images = append(images, req.ReferenceImages...)
+	if strings.TrimSpace(req.InputReference) != "" {
+		images = append(images, req.InputReference)
+	}
+	if strings.TrimSpace(req.Image) != "" {
+		images = append(images, req.Image)
+	}
+	if req.Metadata != nil {
+		images = append(images, stringsFromAny(req.Metadata["image_urls"])...)
+		contentImages, _ := collectMetadataContentUrls(req.Metadata)
+		images = append(images, contentImages...)
+	}
+	images = uniqueStrings(cleanNonEmptyStrings(images))
+
+	lastFrame := strings.TrimSpace(req.LastFrameURL)
+	if lastFrame == "" {
+		lastFrame = strings.TrimSpace(req.LastFrame)
+	}
+	if lastFrame == "" {
+		lastFrame = stringFromMetadata(req.Metadata, "last_frame_url", "lastFrame")
+	}
+	if lastFrame == "" {
+		lastFrame = stringFromMetadata(req.ProviderOptions, "last_frame_url", "lastFrame")
+	}
+
+	videos := make([]string, 0, len(req.VideoUrls)+len(req.ReferenceVideos))
+	videos = append(videos, req.VideoUrls...)
+	videos = append(videos, req.ReferenceVideos...)
+	for _, item := range req.VideoWithRoles {
+		if strings.TrimSpace(item.URL) != "" {
+			videos = append(videos, item.URL)
+		}
+	}
+	if req.Metadata != nil {
+		videos = append(videos, stringsFromAny(req.Metadata["video_urls"])...)
+		if u := stringFromMetadata(req.Metadata, "video_url"); u != "" {
+			videos = append(videos, u)
+		}
+		videos = append(videos, mediaRoleURLsFromAny(req.Metadata["video_with_roles"])...)
+		_, contentVideos := collectMetadataContentUrls(req.Metadata)
+		videos = append(videos, contentVideos...)
+	}
+	videos = uniqueStrings(cleanNonEmptyStrings(videos))
+
+	audios := make([]string, 0, len(req.ReferenceAudios))
+	audios = append(audios, req.ReferenceAudios...)
+	if req.Metadata != nil {
+		audios = append(audios, stringsFromAny(req.Metadata["audio_urls"])...)
+	}
+	if req.ProviderOptions != nil {
+		audios = append(audios, stringsFromAny(req.ProviderOptions["audio_urls"])...)
+	}
+	audios = uniqueStrings(cleanNonEmptyStrings(audios))
+
+	for i, u := range images {
+		if !isHTTPURL(u) {
+			return nil, fmt.Errorf("magi-2: image_urls[%d] must be a public http/https URL", i)
+		}
+	}
+	if lastFrame != "" && !isHTTPURL(lastFrame) {
+		return nil, fmt.Errorf("magi-2: last_frame_url must be a public http/https URL")
+	}
+	for i, u := range videos {
+		if !isHTTPURL(u) {
+			return nil, fmt.Errorf("magi-2: video_urls[%d] must be a public http/https URL", i)
+		}
+	}
+	for i, u := range audios {
+		if !isHTTPURL(u) {
+			return nil, fmt.Errorf("magi-2: audio_urls[%d] must be a public http/https URL", i)
+		}
+	}
+
+	p := &SubmitPayload{
+		Model:               "magi-2",
+		VideoGenerationMode: mode,
+		Prompt:              prompt,
+		Duration:            duration,
+		AspectRatio:         aspectRatio,
+		Resolution:          resolution,
+		GenerateAudio:       &generateAudio,
+		Seed:                seed,
+	}
+
+	switch mode {
+	case "text_to_video":
+		if len(images) > 0 || lastFrame != "" || len(videos) > 0 || len(audios) > 0 {
+			return nil, fmt.Errorf("magi-2: text_to_video does not accept image_urls, last_frame_url, video_urls, or audio_urls")
+		}
+	case "first_frame_image_to_video":
+		if len(videos) > 0 || len(audios) > 0 {
+			return nil, fmt.Errorf("magi-2: first_frame_image_to_video does not accept video_urls or audio_urls")
+		}
+		if lastFrame == "" && len(images) == 2 {
+			lastFrame = images[1]
+			images = images[:1]
+		}
+		if len(images) != 1 {
+			return nil, fmt.Errorf("magi-2: first_frame_image_to_video requires exactly 1 first-frame image (got %d)", len(images))
+		}
+		p.ImageUrls = images
+		if lastFrame != "" {
+			p.LastFrameURL = lastFrame
+		}
+	case "reference_to_video":
+		if lastFrame != "" {
+			return nil, fmt.Errorf("magi-2: reference_to_video does not accept last_frame_url")
+		}
+		if len(images) == 0 && len(videos) == 0 && len(audios) == 0 {
+			return nil, fmt.Errorf("magi-2: reference_to_video requires at least one reference image, video, or audio")
+		}
+		if len(images) > 10 {
+			return nil, fmt.Errorf("magi-2: reference_to_video accepts at most 10 images (got %d)", len(images))
+		}
+		if len(videos) > 5 {
+			return nil, fmt.Errorf("magi-2: reference_to_video accepts at most 5 videos (got %d)", len(videos))
+		}
+		if len(audios) > 5 {
+			return nil, fmt.Errorf("magi-2: reference_to_video accepts at most 5 audios (got %d)", len(audios))
+		}
+		if len(images) > 0 {
+			p.ImageUrls = images
+		}
+		if len(videos) > 0 {
+			p.VideoUrls = videos
+		}
+		if len(audios) > 0 {
+			p.AudioUrls = audios
+		}
+	}
+
+	return p, nil
+}
+
+func cleanNonEmptyStrings(ss []string) []string {
+	if len(ss) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ss))
+	for _, s := range ss {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // buildWan27VideoEditPayload constructs the APIMart wan2.7-videoedit submit body.

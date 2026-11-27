@@ -8,7 +8,7 @@ import { CreditChargeService } from '../../team-credits/credit-charge.service';
 import { VideoProviderService } from './video-provider.service';
 import { GlobalImageHistoryService } from '../../global-image-history/global-image-history.service';
 
-const GATEWAY_VIDEO_SERVICE_TYPES = ['doubao-video', 'kling-video', 'kling-2.6-video', 'kling-3.0-video', 'kling-o3-video', 'vidu-video', 'viduq3-pro-video', 'wan27-video', 'wan30-video', 'happyhorse-r2v-video', 'hailuo-video'];
+const GATEWAY_VIDEO_SERVICE_TYPES = ['doubao-video', 'kling-video', 'kling-2.6-video', 'kling-3.0-video', 'kling-o3-video', 'vidu-video', 'viduq3-pro-video', 'wan27-video', 'wan30-video', 'happyhorse-r2v-video', 'hailuo-video', 'new-api-video'];
 const isGatewayTask = (id: string) => id.startsWith('newapi:') || id.startsWith('newapivod:');
 const RECONCILIATION_BATCH_SIZE = 100;
 

@@ -2,6 +2,7 @@ package apimart
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,8 +31,17 @@ const flatVideoPollPathPrefix = "/v1/videos/generations/"
 var tanvaImageAliasPattern = regexp.MustCompile(`@图(\d+)(?:号)?`)
 
 func isToAPISBaseURL(baseURL string) bool {
-	base := strings.ToLower(strings.TrimSpace(baseURL))
-	return strings.Contains(base, "toapis.com") || strings.Contains(base, "toapis.xyz")
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, domain := range []string{"toapis.com", "toapis.cn", "toapis.xyz"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeToAPISKlingOmniPayload translates the APIMart-compatible Kling

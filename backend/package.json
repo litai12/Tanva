@@ -14,6 +14,7 @@
     "verify:recharge-discount-policy": "npm run verify:recharge-bonus-policy",
     "verify:seedance-billing": "ts-node --transpile-only scripts/verify-seedance-billing.ts",
     "test:gemini-omni-flash-pricing": "ts-node --transpile-only src/ai/services/gemini-omni-flash-pricing.spec.ts",
+    "test:dynamic-video-catalog": "ts-node --transpile-only src/ai/services/dynamic-video-catalog.spec.ts",
     "test:seedance2-whitelist": "ts-node --transpile-only src/membership/seedance2-whitelist.spec.ts",
     "test:membership-effective-subscription": "ts-node --transpile-only src/membership/membership-effective-subscription.spec.ts",
     "test:daily-reward-policy": "ts-node --transpile-only src/credits/daily-reward-policy.spec.ts",
