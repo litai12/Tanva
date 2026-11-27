@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { resolveEffectiveMembershipPlan } from '../../membership/vip-entitlement-policy';
+import {
+  hasActiveTeamSeatPackage,
+  resolveEffectiveMembershipPlan,
+} from '../../membership/vip-entitlement-policy';
 
 const PRIVILEGED_ADMIN_ROLES = new Set(['admin', 'normal_admin']);
 
@@ -40,7 +43,11 @@ export class WatermarkEntitlementService {
       }
 
       const { plan } = await resolveEffectiveMembershipPlan(this.prisma, normalizedUserId);
-      return Boolean(plan);
+      if (plan) {
+        return true;
+      }
+
+      return await hasActiveTeamSeatPackage(this.prisma, normalizedUserId);
     } catch (error) {
       this.logger.warn(
         `检查免水印权益失败，按需加水印处理: ${

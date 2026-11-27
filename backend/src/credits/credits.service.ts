@@ -43,6 +43,7 @@ import {
 import { BusinessPolicyService } from '../business-policy/business-policy.service';
 import {
   effectiveSubscriptionWhere,
+  hasActiveTeamSeatPackage,
   resolveEffectiveMembershipPlan,
 } from '../membership/vip-entitlement-policy';
 import {
@@ -3553,7 +3554,8 @@ export class CreditsService {
       userProfile?.vipEntitlementWhitelist === true
     ) return true;
     const role = typeof userProfile?.role === 'string' ? userProfile.role.toLowerCase() : '';
-    return role === 'admin' || role === 'normal_admin';
+    if (role === 'admin' || role === 'normal_admin') return true;
+    return hasActiveTeamSeatPackage(client, userId);
   }
 
   private async shouldSkipFreeUsageQuota(

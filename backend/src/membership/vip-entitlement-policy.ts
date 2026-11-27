@@ -131,3 +131,43 @@ export async function resolveEffectiveMembershipPlan(
   });
   return { plan, source: plan ? ('subscription' as const) : null };
 }
+
+type TeamSeatEntitlementClient = {
+  teamSeatPackage?: Pick<Prisma.TransactionClient['teamSeatPackage'], 'findFirst'>;
+};
+
+/**
+ * 判断用户是否属于任意「有效非个人团队」且该团队持有「有效席位套餐（status=active、seats>0、未过期）」。
+ * 团队购买/开通有效席位套餐后，团队成员自动享有与去水印白名单（User.noWatermark）同等的权益：
+ * 免水印、Seedance 2.x 放行、豁免免费生图限额。
+ */
+export async function hasActiveTeamSeatPackage(
+  client: TeamSeatEntitlementClient | null | undefined,
+  userId: string,
+  now = new Date(),
+): Promise<boolean> {
+  const normalizedUserId = typeof userId === 'string' ? userId.trim() : '';
+  if (!normalizedUserId || normalizedUserId === 'anonymous') {
+    return false;
+  }
+  if (!client?.teamSeatPackage?.findFirst) {
+    return false;
+  }
+
+  const activePackage = await client.teamSeatPackage.findFirst({
+    where: {
+      status: 'active',
+      seats: { gt: 0 },
+      expiresAt: { gt: now },
+      team: {
+        isPersonal: false,
+        status: 'active',
+        memberships: {
+          some: { userId: normalizedUserId },
+        },
+      },
+    },
+    select: { id: true },
+  });
+  return Boolean(activePackage);
+}

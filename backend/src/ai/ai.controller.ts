@@ -73,7 +73,10 @@ import { AudioGenerateDto } from './audio/audio-generate.dto';
 import { AudioRoutingService } from './audio/audio-routing.service';
 import { AudioGenerateResult } from './audio/audio-provider.interface';
 import { PrismaService } from '../prisma/prisma.service';
-import { resolveEffectiveMembershipPlan } from '../membership/vip-entitlement-policy';
+import {
+  hasActiveTeamSeatPackage,
+  resolveEffectiveMembershipPlan,
+} from '../membership/vip-entitlement-policy';
 import { applyWatermarkToBase64, applyWatermarkToBuffer } from './services/watermark.util';
 import { WatermarkEntitlementService } from './services/watermark-entitlement.service';
 import { VideoWatermarkService } from './services/video-watermark.service';
@@ -722,6 +725,9 @@ export class AiController {
       byAdmin = byAdmin || this.isPrivilegedAdminRole(user?.role);
       // SD2-only access must not grant membership or daily-credit retention.
       byWhitelist = byAdmin || user?.noWatermark === true || user?.seedance2AccessWhitelist === true;
+      if (!byWhitelist) {
+        byWhitelist = await hasActiveTeamSeatPackage(this.prisma, userId);
+      }
     } catch (e) {
       this.logger.warn('Failed to resolve whitelist for Seedance 2.x access check', e);
       byWhitelist = await this.canSkipWatermark(req);

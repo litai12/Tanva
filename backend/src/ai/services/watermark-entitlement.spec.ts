@@ -9,6 +9,7 @@ type FakePrismaOptions = {
   plan?: { id: string; metadata?: unknown } | null;
   vipWhitelist?: boolean;
   plans?: Array<{ id: string; billingCycle: string; metadata?: unknown }>;
+  teamSeatPackage?: { id: string } | null;
   fail?: boolean;
 };
 
@@ -29,6 +30,9 @@ function createPrisma(options: FakePrismaOptions = {}): any {
     membershipPlan: {
       findUnique: async () => options.plan ?? null,
       findMany: async () => options.plans ?? [],
+    },
+    teamSeatPackage: {
+      findFirst: async () => options.teamSeatPackage ?? null,
     },
   };
 }
@@ -70,6 +74,14 @@ async function testEntitlement(): Promise<void> {
     }).canSkipWatermarkByUserId('u-vip-whitelist'),
     true,
     'yearly VIP whitelist resolves to an effective plan and skips watermark',
+  );
+  assert.equal(
+    await createService({
+      user: { role: 'user', noWatermark: false },
+      teamSeatPackage: { id: 'pkg-team-1' },
+    }).canSkipWatermarkByUserId('u-team-member'),
+    true,
+    'team member with active team seat package skips watermark without personal membership',
   );
   assert.equal(
     await createService({ user: { role: 'user', noWatermark: false } }).canSkipWatermarkByUserId('u-free'),
