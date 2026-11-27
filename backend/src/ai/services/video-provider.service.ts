@@ -1688,6 +1688,7 @@ export class VideoProviderService {
     const size = usesNativeAspectRatio ? undefined : this.resolveNewApiVideoSize(options);
     const duration = this.resolveNewApiDuration(options);
     const isSeedance2 = /doubao-seedance-2/i.test(model);
+    const isSeedance25 = /doubao-seedance-2-5/i.test(model);
     const seedance25OmniReferenceTaskType =
       model === "doubao-seedance-2-5-260628"
         ? options.omniReferenceTaskType
@@ -1838,6 +1839,20 @@ export class VideoProviderService {
       };
     };
     const seedanceImageFields = buildSeedanceImageFields(referenceImages);
+    const isSeedance25FrameGeneration =
+      isSeedance25 &&
+      Boolean(seedanceImageFields.image) &&
+      !seedanceImageFields.referenceImages?.length &&
+      referenceVideos.length === 0 &&
+      !(options.audioUrls?.length);
+    const effectiveAspectRatio = isSeedance25FrameGeneration
+      ? "adaptive"
+      : options.aspectRatio;
+    const effectiveSize =
+      isSeedance25 &&
+      String(effectiveAspectRatio || "").trim().toLowerCase() === "adaptive"
+        ? undefined
+        : size;
     const hailuoImageFields = isHailuoH3
       ? hailuoMode === "start_end" && referenceImages.length >= 2
         ? { image: referenceImages[0], images: undefined, referenceImages: undefined, lastFrame: referenceImages[1] }
@@ -1882,7 +1897,7 @@ export class VideoProviderService {
       model,
       prompt: klingOmniPrompt || "",
       duration,
-      size,
+      size: effectiveSize,
       resolution: this.normalizeResolutionToken(
         options.resolution ||
           (model === "kling-v3-omni"
@@ -1938,7 +1953,7 @@ export class VideoProviderService {
       mode: isHailuoH3 ? options.videoMode : options.mode,
       // Kling audio is carried as metadata.audio (boolean) by buildKlingApimartParams.
       sound: kling ? undefined : options.sound,
-      aspect_ratio: options.aspectRatio,
+      aspect_ratio: effectiveAspectRatio,
       watermark: options.watermark,
       generate_audio: options.generateAudio,
       omni_reference_task_type: seedance25OmniReferenceTaskType,
@@ -1966,7 +1981,7 @@ export class VideoProviderService {
     });
 
     this.logger.log(
-      `new-api 视频任务创建: model=${model}, provider=${options.provider}, duration=${duration}, size=${size}`,
+      `new-api 视频任务创建: model=${model}, provider=${options.provider}, duration=${duration}, size=${effectiveSize}`,
     );
 
     let result: any;
@@ -3163,12 +3178,19 @@ export class VideoProviderService {
       (seedance25OmniReferenceTaskType === "extend" ||
         String(options.videoMode || "").trim().toLowerCase() === "video_extend") &&
       referenceVideos.length > 0;
+    const isSeedance25FrameMode =
+      modelKey === "seedance-2.0" &&
+      this.resolveManagedSeedanceModel(options).modelVersion === "2.5" &&
+      new Set(["first_frame", "last_frame", "start_end", "start-end", "frame"]).has(
+        String(options.videoMode || "").trim().toLowerCase(),
+      ) &&
+      allResolvedUrls.length > 0;
     const baseContext: Record<string, any> = {
       request: {
         ...options,
         ...(isSeedance25VideoEditing
           ? { aspectRatio: "adaptive", duration: -1 }
-          : isSeedance25VideoExtension
+          : isSeedance25VideoExtension || isSeedance25FrameMode
           ? { aspectRatio: "adaptive" }
           : {}),
         resolution: resolutionForRequest,

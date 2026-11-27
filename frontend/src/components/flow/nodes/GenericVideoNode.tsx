@@ -33,6 +33,7 @@ import {
 } from "@/services/videoProviderParams";
 import { getHailuoModelCatalog, type HailuoModelCatalog } from "@/services/videoProviderAPI";
 import {
+  isSeedance25AdaptiveRatioMode,
   resolveSeedance25OmniReferenceTaskType,
   resolveSeedanceBillingDurations,
 } from "@/services/seedance25TaskType";
@@ -1222,7 +1223,9 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
           : undefined,
       aspectRatio:
         seedance25OmniReferenceTaskType === "edit" ||
-        seedance25OmniReferenceTaskType === "extend"
+        seedance25OmniReferenceTaskType === "extend" ||
+        (provider === "doubao" &&
+          isSeedance25AdaptiveRatioMode({ seedanceModel, seedanceMode }))
           ? "adaptive"
           : data.aspectRatio,
       videoMode: previewVideoMode,
@@ -1257,7 +1260,10 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       normalizedViduModelVariant,
       pricingContext,
       previewVideoMode,
+      provider,
       seedance25OmniReferenceTaskType,
+      seedanceMode,
+      seedanceModel,
       selectedManagedRoute?.vendorKey,
       selectedManagedRoute?.platformKey,
       selectedManagedRoute?.provider,
@@ -1866,8 +1872,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const shouldShowAspectSelector =
     isWan30Model ? true :
     provider === "doubao" &&
-    seedanceModel === "seedance-2.5" &&
-    (seedanceMode === "video_editing" || seedanceMode === "video_extend")
+    isSeedance25AdaptiveRatioMode({ seedanceModel, seedanceMode })
       ? false
       : isHailuoModel
       ? true
@@ -2071,15 +2076,27 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             {
               value: "first_frame",
               label: lt("首帧（1图）", "First frame (1 image)"),
-              description: lt("仅首帧图 + 提示词", "Single first-frame image with prompt"),
+              description:
+                seedanceModel === "seedance-2.5"
+                  ? lt(
+                      "仅首帧图 + 提示词；比例自动跟随首帧图",
+                      "Single first-frame image with prompt; ratio follows the first frame"
+                    )
+                  : lt("仅首帧图 + 提示词", "Single first-frame image with prompt"),
             },
             {
               value: "start_end",
               label: lt("首/尾帧（1-2图）", "Frame mode (1-2 images)"),
-              description: lt(
-                "支持首帧、尾帧、首尾帧（总共1-2张图）",
-                "Supports first/last/start-end frames (1-2 images total)"
-              ),
+              description:
+                seedanceModel === "seedance-2.5"
+                  ? lt(
+                      "支持首帧、尾帧、首尾帧（总共1-2张图）；比例自动跟随首帧图",
+                      "Supports first/last/start-end frames (1-2 images total); ratio follows the first frame"
+                    )
+                  : lt(
+                      "支持首帧、尾帧、首尾帧（总共1-2张图）",
+                      "Supports first/last/start-end frames (1-2 images total)"
+                    ),
             },
             {
               value: "smart_frames",

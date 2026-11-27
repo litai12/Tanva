@@ -236,6 +236,7 @@ import {
   type VideoProvider,
 } from "@/services/videoProviderAPI";
 import {
+  isSeedance25AdaptiveRatioMode,
   resolveSeedance25OmniReferenceTaskType,
   type Seedance25OmniReferenceTaskType,
 } from "@/services/seedance25TaskType";
@@ -21858,7 +21859,11 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           seedance25OmniReferenceTaskType === "edit";
         const seedanceRequestAspectRatio =
           seedance25OmniReferenceTaskType === "edit" ||
-          seedance25OmniReferenceTaskType === "extend"
+          seedance25OmniReferenceTaskType === "extend" ||
+          isSeedance25AdaptiveRatioMode({
+            seedanceModel: rawNodeData.seedanceModel,
+            seedanceMode: seedanceVideoModeForAPI ?? seedanceMode,
+          })
           ? "adaptive"
           : aspectRatioForAPI;
         const seedanceRequestDuration = isSeedanceVideoEditing

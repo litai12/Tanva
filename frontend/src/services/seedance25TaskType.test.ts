@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isSeedance25AdaptiveRatioMode,
   resolveSeedance25OmniReferenceTaskType,
   resolveSeedanceBillingDurations,
 } from "./seedance25TaskType.ts";
@@ -86,4 +87,55 @@ test("prices Seedance editing and extension as input duration plus output durati
       billingDurationSec: 18,
     },
   );
+});
+
+test("marks Seedance 2.5 frame, editing, and extend modes as adaptive ratio", () => {
+  for (const mode of [
+    "first_frame",
+    "start_end",
+    "start-end",
+    "last_frame",
+    "frame",
+    "video_editing",
+    "video_extend",
+  ]) {
+    assert.equal(
+      isSeedance25AdaptiveRatioMode({
+        seedanceModel: "seedance-2.5",
+        seedanceMode: mode,
+      }),
+      true,
+      `expected ${mode} to require adaptive ratio on seedance-2.5`,
+    );
+    assert.equal(
+      isSeedance25AdaptiveRatioMode({
+        seedanceModel: "doubao-seedance-2-5-260628",
+        seedanceMode: mode,
+      }),
+      true,
+      `expected ${mode} to require adaptive ratio on doubao-seedance-2-5-260628`,
+    );
+  }
+
+  for (const mode of ["reference_images", "smart_frames", "video_reference"]) {
+    assert.equal(
+      isSeedance25AdaptiveRatioMode({
+        seedanceModel: "seedance-2.5",
+        seedanceMode: mode,
+      }),
+      false,
+      `expected ${mode} to keep selectable ratio on seedance-2.5`,
+    );
+  }
+
+  for (const mode of ["first_frame", "start_end"]) {
+    assert.equal(
+      isSeedance25AdaptiveRatioMode({
+        seedanceModel: "seedance-2.0",
+        seedanceMode: mode,
+      }),
+      false,
+      `expected ${mode} on seedance-2.0 to keep selectable ratio`,
+    );
+  }
 });

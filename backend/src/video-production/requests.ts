@@ -166,7 +166,12 @@ export function buildVideoCall(clip: Pick<GraphClip, 'prompt' | 'seedanceModel' 
   return {
     provider: 'doubao', prompt,
     ...(referenceImages.length ? { referenceImages } : {}),
-    duration: clip.durationSeconds, aspectRatio: clip.aspectRatio, resolution: clip.resolution,
+    duration: clip.durationSeconds,
+    aspectRatio:
+      clip.seedanceModel === 'seedance-2.5' && clip.mode === 'first_frame'
+        ? 'adaptive'
+        : clip.aspectRatio,
+    resolution: clip.resolution,
     videoMode: clip.mode, generateAudio: true, seedanceModel: clip.seedanceModel, seed2InputTier: 'gt32k_le128k',
     ...(clip.seedanceModel === 'seedance-2.5' && clip.mode === 'reference_images' && referenceImages.length ? { omniReferenceTaskType: 'reference' } : {}),
     channelTier: 'default', clientNodeId: meta.clientNodeId, clientRunId: meta.idempotencyKey, runSource: 'video-production',

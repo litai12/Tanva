@@ -13,6 +13,34 @@ const SEEDANCE25_ALIASES = new Set([
   "2.5",
 ]);
 
+const SEEDANCE25_ADAPTIVE_RATIO_MODES = new Set([
+  "video_editing",
+  "video_extend",
+  "first_frame",
+  "start_end",
+  "start-end",
+  "last_frame",
+  "frame",
+]);
+
+export const isSeedance25Model = (seedanceModel: unknown): boolean => {
+  const model = typeof seedanceModel === "string"
+    ? seedanceModel.trim().toLowerCase()
+    : "";
+  return SEEDANCE25_ALIASES.has(model) || model.startsWith("doubao-seedance-2-5-");
+};
+
+export const isSeedance25AdaptiveRatioMode = (input: {
+  seedanceModel: unknown;
+  seedanceMode: unknown;
+}): boolean => {
+  if (!isSeedance25Model(input.seedanceModel)) return false;
+  const mode = typeof input.seedanceMode === "string"
+    ? input.seedanceMode.trim().toLowerCase()
+    : "";
+  return SEEDANCE25_ADAPTIVE_RATIO_MODES.has(mode);
+};
+
 export const resolveSeedance25OmniReferenceTaskType = (input: {
   seedanceModel: unknown;
   seedanceMode: unknown;
@@ -20,10 +48,7 @@ export const resolveSeedance25OmniReferenceTaskType = (input: {
   referenceVideoCount?: number;
   referenceAudioCount?: number;
 }): Seedance25OmniReferenceTaskType | undefined => {
-  const model = typeof input.seedanceModel === "string"
-    ? input.seedanceModel.trim().toLowerCase()
-    : "";
-  if (!SEEDANCE25_ALIASES.has(model)) return undefined;
+  if (!isSeedance25Model(input.seedanceModel)) return undefined;
 
   const mode = typeof input.seedanceMode === "string"
     ? input.seedanceMode.trim().toLowerCase()

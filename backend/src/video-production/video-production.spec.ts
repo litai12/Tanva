@@ -35,7 +35,9 @@ import { VideoProductionService, type VideoProductionExecutor } from './video-pr
   const v25 = buildVideoCall({ prompt: 'x', seedanceModel: 'seedance-2.5', mode: 'reference_images', durationSeconds: 5, resolution: '720P', aspectRatio: '16:9', references: ['a'], mentions: [] }, k => urls[k], { idempotencyKey: 'k', clientNodeId: 'n' });
   assert.equal(v25.omniReferenceTaskType, 'reference');
   const ff = buildVideoCall({ prompt: 'x', seedanceModel: 'seedance-2.0', mode: 'first_frame', firstFrame: 'a', durationSeconds: 5, resolution: '720P', aspectRatio: '16:9', references: [], mentions: [] }, k => urls[k], { idempotencyKey: 'k', clientNodeId: 'n' });
-  assert.deepEqual([ff.videoMode, ff.referenceImages], ['first_frame', ['https://img/a.png']]);
+  assert.deepEqual([ff.videoMode, ff.referenceImages, ff.aspectRatio], ['first_frame', ['https://img/a.png'], '16:9']);
+  const ff25 = buildVideoCall({ prompt: 'x', seedanceModel: 'seedance-2.5', mode: 'first_frame', firstFrame: 'a', durationSeconds: 5, resolution: '720P', aspectRatio: '16:9', references: [], mentions: [] }, k => urls[k], { idempotencyKey: 'k', clientNodeId: 'n' });
+  assert.deepEqual([ff25.videoMode, ff25.referenceImages, ff25.aspectRatio], ['first_frame', ['https://img/a.png'], 'adaptive']);
   assert.throws(() => buildVideoCall({ prompt: 'x'.repeat(5001), seedanceModel: 'seedance-2.0', mode: 'reference_images', durationSeconds: 5, resolution: '720P', aspectRatio: '16:9', references: [], mentions: [] }, () => undefined, { idempotencyKey: 'k', clientNodeId: 'n' }), /5000/);
 }
 
