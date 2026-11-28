@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildDynamicConstraintTips,
+  buildDynamicVideoNodeDefaultData,
   dedupeDynamicVideoModels,
   findDynamicCatalogModel,
   getDynamicHandleLabel,
   isDynamicCatalogModelKey,
+  isDynamicVideoPaletteConfig,
   isNativeSeedanceModelValue,
   isSeedance20FamilyModelValue,
+  matchesNodePaletteSearch,
   normalizeSeedanceContainerModel,
   resolveDynamicAspectOptions,
   resolveDynamicCredits,
@@ -18,6 +21,7 @@ import {
   resolveDynamicModeValue,
   resolveDynamicResolutionOptions,
   supportsDynamicAudioToggle,
+  synthesizeDynamicVideoPaletteEntries,
   validateDynamicVideoInputs,
   type DynamicVideoModelSpec,
 } from "./dynamicVideoModelCatalog.ts";
@@ -469,4 +473,157 @@ test("synthetic future model renders dynamically with zero frontend hardcoding",
   assert.ok(tips.some((tip) => tip.includes("6-12")));
   assert.ok(tips.some((tip) => tip.includes("720P")));
   assert.ok(tips.some((tip) => tip.includes("1-3")));
+});
+
+test("synthesizes standalone dynamic video palette entries reusing Seedance container with spec defaults", () => {
+  const existing101Palette = [
+    {
+      nodeKey: "doubaoVideo",
+      nameZh: "Seedance",
+      nameEn: "Seedance",
+      metadata: {
+        supportedModels: ["seedance-2.0", "seedance-2.5", "seedance-2.0-fast"],
+      },
+    },
+    { nodeKey: "hailuoVideo", nameZh: "海螺 Hailuo", nameEn: "Hailuo", metadata: { managedModelKey: "hailuo-h3" } },
+    { nodeKey: "klingVideo", nameZh: "Kling", nameEn: "Kling", metadata: { supportedModels: ["kling-v2-6", "kling-v3-0"] } },
+    { nodeKey: "viduVideo", nameZh: "Vidu", nameEn: "Vidu", metadata: { supportedModels: ["q2", "q3"] } },
+    { nodeKey: "wan30Video", nameZh: "Wan3.0", nameEn: "Wan3.0", metadata: { managedModelKey: "wan3.0-video" } },
+    { nodeKey: "volcEnhanceVideo", nameZh: "视频画质增强", nameEn: "Video Enhance" },
+  ];
+
+  const entries = synthesizeDynamicVideoPaletteEntries(
+    [MAGI_2_SPEC, SYNTHETIC_FUTURE_MODEL_SPEC],
+    existing101Palette,
+  );
+
+  assert.equal(entries.length, 2);
+
+  const magiEntry = entries[0];
+  assert.equal(magiEntry.nodeKey, "dynamic-video:magi-2");
+  assert.equal(magiEntry.nameZh, "Magi 2");
+  assert.equal(magiEntry.nameEn, "Magi 2");
+  assert.equal(magiEntry.category, "video");
+  assert.equal(magiEntry.status, "normal");
+  assert.equal(magiEntry.serviceType, "new-api-video");
+  assert.equal(magiEntry.creditsPerCall, 420);
+  assert.equal(isDynamicVideoPaletteConfig(magiEntry), true);
+  assert.equal(isDynamicVideoPaletteConfig(existing101Palette[0]), false);
+
+  const magiMeta = magiEntry.metadata as Record<string, unknown>;
+  assert.equal(magiMeta.flowNodeType, "doubaoVideo");
+  assert.equal(magiMeta.paletteVariantKey, "dynamic-video:magi-2");
+  assert.equal(magiMeta.dynamicVideoProvider, "new-api");
+  assert.equal(magiMeta.dynamicStandalone, true);
+  const magiDefault = magiMeta.defaultData as Record<string, unknown>;
+  assert.deepEqual(magiDefault, buildDynamicVideoNodeDefaultData(MAGI_2_SPEC));
+  assert.equal(magiDefault.seedanceModel, "magi-2");
+  assert.equal(magiDefault.managedModelKey, "magi-2");
+  assert.equal(magiDefault.dynamicVideoProvider, "new-api");
+  assert.equal(magiDefault.dynamicNodeTitle, "Magi 2");
+  assert.equal(magiDefault.dynamicStandalone, true);
+  assert.equal(magiDefault.clipDuration, 5);
+  assert.equal(magiDefault.duration, 5);
+  assert.equal(magiDefault.aspectRatio, "16:9");
+  assert.equal(magiDefault.resolution, "1080p");
+  assert.equal(magiDefault.seedanceMode, "text_to_video");
+  assert.equal(magiDefault.videoMode, "text_to_video");
+  assert.equal(magiDefault.generateAudio, true);
+
+  const novaEntry = entries[1];
+  assert.equal(novaEntry.nodeKey, "dynamic-video:nova-video-v3");
+  assert.equal(novaEntry.nameEn, "Nova Video v3");
+  assert.equal(novaEntry.creditsPerCall, 300);
+  const novaDefault = (novaEntry.metadata as Record<string, unknown>).defaultData as Record<string, unknown>;
+  assert.equal(novaDefault.clipDuration, 6);
+  assert.equal(novaDefault.resolution, "720p");
+  assert.equal(novaDefault.aspectRatio, "16:9");
+  assert.equal(novaDefault.seedanceMode, "i2v");
+  assert.equal(novaDefault.generateAudio, undefined);
+});
+
+test("palette search matches dynamic video entries by key, label, compact name, description, tags, and capabilities", () => {
+  const [magiEntry] = synthesizeDynamicVideoPaletteEntries([MAGI_2_SPEC], []);
+  assert.ok(magiEntry);
+
+  for (const query of [
+    "magi",
+    "MAGI",
+    "Magi 2",
+    "magi-2",
+    "magi2",
+    "toapis",
+    "dynamic-video",
+    "1080p",
+    "multimodal_reference",
+    "视频生成",
+  ]) {
+    assert.equal(
+      matchesNodePaletteSearch(magiEntry, query),
+      true,
+      `expected query "${query}" to match Magi 2 palette entry`,
+    );
+  }
+
+  for (const nonMatchingQuery of ["sora", "kling", "vidu", "hailuo"]) {
+    assert.equal(
+      matchesNodePaletteSearch(magiEntry, nonMatchingQuery),
+      false,
+      `expected query "${nonMatchingQuery}" NOT to match Magi 2 palette entry`,
+    );
+  }
+});
+
+test("strictly deduplicates dynamic video palette entries against existing static/configured nodes and case/channel duplicates", () => {
+  const entriesWhenAlreadyConfiguredByManagedKey = synthesizeDynamicVideoPaletteEntries(
+    [
+      MAGI_2_SPEC,
+      { ...MAGI_2_SPEC, key: "Magi-2", value: "Magi-2", label: "Magi 2 (Dup)" },
+      { ...MAGI_2_SPEC, key: "Seedance 2.0", value: "Seedance 2.0", label: "Seedance 2.0" },
+      SYNTHETIC_FUTURE_MODEL_SPEC,
+    ],
+    [
+      {
+        nodeKey: "magiCustomNode",
+        nameZh: "Magi 2 视频",
+        nameEn: "Magi 2",
+        metadata: { managedModelKey: "magi-2" },
+      },
+    ],
+  );
+  assert.deepEqual(
+    entriesWhenAlreadyConfiguredByManagedKey.map((entry) => entry.nodeKey),
+    ["dynamic-video:nova-video-v3"],
+  );
+
+  const entriesWhenConfiguredByNameOnly = synthesizeDynamicVideoPaletteEntries(
+    [MAGI_2_SPEC, SYNTHETIC_FUTURE_MODEL_SPEC],
+    [
+      {
+        nodeKey: "customVideo",
+        nameZh: "Magi 2",
+        nameEn: "Magi 2",
+      },
+    ],
+  );
+  assert.deepEqual(
+    entriesWhenConfiguredByNameOnly.map((entry) => entry.nodeKey),
+    ["dynamic-video:nova-video-v3"],
+  );
+
+  const entriesWhenConfiguredByModelKeys = synthesizeDynamicVideoPaletteEntries(
+    [MAGI_2_SPEC, SYNTHETIC_FUTURE_MODEL_SPEC],
+    [
+      {
+        nodeKey: "partnerVideo",
+        nameZh: "Partner Video",
+        nameEn: "Partner Video",
+        metadata: { modelKeys: ["magi-2"] },
+      },
+    ],
+  );
+  assert.deepEqual(
+    entriesWhenConfiguredByModelKeys.map((entry) => entry.nodeKey),
+    ["dynamic-video:nova-video-v3"],
+  );
 });

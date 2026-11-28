@@ -240,13 +240,16 @@ import {
 } from "@/services/videoProviderAPI";
 import {
   findDynamicCatalogModel,
+  isDynamicVideoPaletteConfig,
   isNativeSeedanceModelValue,
   isSeedance20FamilyModelValue,
+  matchesNodePaletteSearch,
   normalizeSeedanceContainerModel,
   resolveDynamicDurationOptions,
   resolveDynamicModeHandleSpec,
   resolveDynamicModeValue,
   supportsDynamicAudioToggle,
+  synthesizeDynamicVideoPaletteEntries,
   validateDynamicVideoInputs,
 } from "@/services/dynamicVideoModelCatalog";
 import {
@@ -3899,32 +3902,8 @@ const normalizeNodePaletteSearchTerm = (value: unknown): string => {
 const doesNodePaletteConfigMatchSearch = (
   config: Partial<NodeConfig>,
   searchTerm: string
-): boolean => {
-  const normalizedTerm = normalizeNodePaletteSearchTerm(searchTerm);
-  if (!normalizedTerm) return true;
-
-  const metadata = (config.metadata ?? {}) as Record<string, any>;
-  const nodeConfig =
-    metadata.nodeConfig && typeof metadata.nodeConfig === "object"
-      ? (metadata.nodeConfig as Record<string, any>)
-      : undefined;
-  const searchText = [
-    config.nodeKey,
-    config.nameZh,
-    config.nameEn,
-    config.description,
-    buildNodePaletteCaption(config),
-    nodeConfig?.description,
-  ]
-    .filter(
-      (value): value is string =>
-        typeof value === "string" && value.trim().length > 0
-    )
-    .join(" ")
-    .toLowerCase();
-
-  return searchText.includes(normalizedTerm);
-};
+): boolean =>
+  matchesNodePaletteSearch(config, searchTerm, buildNodePaletteCaption(config));
 
 const resolveNodeConfigCreditsPerCall = (config: Partial<NodeConfig>): number => {
   const metadata =
@@ -4806,8 +4785,27 @@ function FlowInner() {
 
   // 动态节点配置
   const [nodeConfigs, setNodeConfigs] = React.useState<NodeConfig[]>([]);
+  const [dynamicVideoCatalogModels, setDynamicVideoCatalogModels] =
+    React.useState<DynamicVideoModelSpec[]>(
+      () => getCachedDynamicVideoModelCatalog("seedance")?.models ?? []
+    );
   React.useEffect(() => {
     fetchNodeConfigs().then(setNodeConfigs).catch(console.error);
+  }, []);
+  React.useEffect(() => {
+    let active = true;
+    getDynamicVideoModelCatalog("seedance")
+      .then((catalog) => {
+        if (active) {
+          setDynamicVideoCatalogModels(catalog.models);
+        }
+      })
+      .catch((error) => {
+        console.warn("[FlowOverlay] 加载动态视频模型目录失败:", error);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // VIP 会员状态
@@ -4851,6 +4849,9 @@ function FlowInner() {
       fetchNodeConfigs({ force: true })
         .then(setNodeConfigs)
         .catch(console.error);
+      getDynamicVideoModelCatalog("seedance", { force: true })
+        .then((catalog) => setDynamicVideoCatalogModels(catalog.models))
+        .catch(() => {});
     };
     const onStorage = (e: StorageEvent) => {
       if (e.key === NODE_CONFIG_SYNC_STORAGE_KEY && e.newValue != null) {
@@ -4995,12 +4996,18 @@ function FlowInner() {
       );
     });
 
-    return Array.from(dedupedByType.values());
-  }, [sortedNodeConfigs]);
+    const basePaletteConfigs = Array.from(dedupedByType.values());
+    const dynamicVideoEntries = synthesizeDynamicVideoPaletteEntries(
+      dynamicVideoCatalogModels,
+      basePaletteConfigs
+    );
+    return [...basePaletteConfigs, ...dynamicVideoEntries];
+  }, [dynamicVideoCatalogModels, sortedNodeConfigs]);
 
   const nodeCreditsByType = React.useMemo(() => {
     const map = new Map<string, number>();
     nodePaletteConfigs.forEach((config) => {
+      if (isDynamicVideoPaletteConfig(config)) return;
       const resolvedType = resolveFlowNodeTypeFromConfig(config);
       const creditsPerCall = resolveNodeConfigCreditsPerCall(config);
       if (!resolvedType || !Number.isFinite(creditsPerCall)) return;
@@ -5022,6 +5029,7 @@ function FlowInner() {
     >();
 
     nodePaletteConfigs.forEach((config) => {
+      if (isDynamicVideoPaletteConfig(config)) return;
       const resolvedType = resolveFlowNodeTypeFromConfig(config);
       if (!resolvedType) return;
       const metadata =
@@ -9136,6 +9144,9 @@ function FlowInner() {
     fetchNodeConfigs({ force: true })
       .then(setNodeConfigs)
       .catch(console.error);
+    getDynamicVideoModelCatalog("seedance")
+      .then((catalog) => setDynamicVideoCatalogModels(catalog.models))
+      .catch(() => {});
   }, [addPanel.visible, addTab]);
 
   const addPanelRef = React.useRef<HTMLDivElement | null>(null);
@@ -26968,15 +26979,23 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
         }
 
         const resolvedType = typeof n.type === "string" ? normalizeFlowNodeType(n.type) : null;
+        const isDynamicVideoContainerNode =
+          (resolvedType === "doubaoVideo" || n.type === "seedance20Video") &&
+          (n.data?.dynamicVideoProvider === "new-api" ||
+            n.data?.dynamicStandalone === true ||
+            (typeof n.data?.seedanceModel === "string" &&
+              n.data.seedanceModel.trim().length > 0 &&
+              !isNativeSeedanceModelValue(n.data.seedanceModel)));
         const isGpt25Runtime = resolvedType === "gptImage2" && (
           ["gptImage25", "gptImage25Flare", "gptImage25Sunburst"].includes(String(n.data?.nodeConfigKey || "")) ||
           GPT_IMAGE_25_MODELS.includes(String(n.data?.model || "")) || n.data?.model === "gpt-image-2.5"
         );
-        const managedRuntime = resolvedType
-          ? managedRuntimeByType.get(isGpt25Runtime ? "config:gptImage25" : resolvedType)
-          : undefined;
+        const managedRuntime =
+          resolvedType && !isDynamicVideoContainerNode
+            ? managedRuntimeByType.get(isGpt25Runtime ? "config:gptImage25" : resolvedType)
+            : undefined;
         const mapFallbackCredits =
-          resolvedType && typeof NODE_CREDITS_MAP[resolvedType] === "number"
+          resolvedType && !isDynamicVideoContainerNode && typeof NODE_CREDITS_MAP[resolvedType] === "number"
             ? Number(NODE_CREDITS_MAP[resolvedType])
             : undefined;
         const runtimeNodeData = {
@@ -27025,7 +27044,9 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           (typeof runtimeNodeData.creditsPerCall === "number"
             ? runtimeNodeData.creditsPerCall
             : undefined) ??
-          (resolvedType ? nodeCreditsByType.get(resolvedType) : undefined) ??
+          (!isDynamicVideoContainerNode && resolvedType
+            ? nodeCreditsByType.get(resolvedType)
+            : undefined) ??
           mapFallbackCredits;
         const creditsPerCall = resolveStableRouteCredits({
           nodeType: typeof n.type === "string" ? n.type : resolvedType || undefined,

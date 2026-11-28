@@ -982,3 +982,273 @@ export const buildDynamicConstraintTips = (
 
   return tips;
 };
+
+export interface DynamicVideoPaletteEntry {
+  nodeKey: string;
+  nameZh: string;
+  nameEn: string;
+  category: "video";
+  status: "normal";
+  creditsPerCall: number;
+  serviceType: "new-api-video";
+  sortOrder: number;
+  description?: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface DynamicVideoPaletteExistingConfig {
+  nodeKey?: string;
+  nameZh?: string;
+  nameEn?: string;
+  description?: string;
+  metadata?: Record<string, unknown>;
+}
+
+const DYNAMIC_VIDEO_PALETTE_PREFIX = "dynamic-video:";
+
+const compactPaletteIdentifier = (value: unknown): string => {
+  if (typeof value !== "string") return "";
+  return value.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+};
+
+const normalizePaletteToken = (value: unknown): string => {
+  if (typeof value !== "string") return "";
+  return value.trim().toLowerCase();
+};
+
+const addPaletteDedupeTokens = (target: Set<string>, value: unknown): void => {
+  const normalized = normalizePaletteToken(value);
+  if (!normalized) return;
+  target.add(normalized);
+  const compact = compactPaletteIdentifier(normalized);
+  if (compact) target.add(compact);
+  const canonical = normalizeSeedanceContainerModel(normalized).trim().toLowerCase();
+  if (canonical) {
+    target.add(canonical);
+    const compactCanonical = compactPaletteIdentifier(canonical);
+    if (compactCanonical) target.add(compactCanonical);
+  }
+};
+
+export const isDynamicVideoPaletteConfig = (
+  config?: { nodeKey?: string; metadata?: Record<string, unknown> } | null,
+): boolean => {
+  if (!config || typeof config !== "object") return false;
+  const metadata = asRecord(config.metadata);
+  if (metadata?.dynamicVideoProvider === "new-api") return true;
+  if (metadata?.dynamicStandalone === true) return true;
+  const variantKey =
+    typeof metadata?.paletteVariantKey === "string" ? metadata.paletteVariantKey.trim() : "";
+  if (variantKey.startsWith(DYNAMIC_VIDEO_PALETTE_PREFIX)) return true;
+  const nodeKey = typeof config.nodeKey === "string" ? config.nodeKey.trim() : "";
+  return nodeKey.startsWith(DYNAMIC_VIDEO_PALETTE_PREFIX);
+};
+
+export const buildDynamicVideoNodeDefaultData = (
+  spec: DynamicVideoModelSpec,
+): Record<string, unknown> => {
+  const modelKey = String(spec.key || spec.value || "").trim();
+  const label = String(spec.label || modelKey).trim() || modelKey;
+  const defaults = resolveDynamicDefaults(spec);
+  return {
+    provider: "doubao",
+    seedanceModel: modelKey,
+    managedModelKey: modelKey,
+    dynamicVideoProvider: "new-api",
+    dynamicNodeTitle: label,
+    dynamicStandalone: true,
+    dynamicModelSpec: spec,
+    vendorKey: "new_api",
+    platformKey: "new_api",
+    channelTier: "default",
+    channelSelectionExplicit: true,
+    ...(defaults.mode !== undefined
+      ? { seedanceMode: defaults.mode, videoMode: defaults.mode }
+      : {}),
+    ...(defaults.clipDuration !== undefined
+      ? { clipDuration: defaults.clipDuration, duration: defaults.clipDuration }
+      : {}),
+    ...(defaults.aspectRatio !== undefined ? { aspectRatio: defaults.aspectRatio } : {}),
+    ...(defaults.resolution !== undefined ? { resolution: defaults.resolution } : {}),
+    ...(defaults.generateAudio !== undefined ? { generateAudio: defaults.generateAudio } : {}),
+  };
+};
+
+export const buildDynamicVideoPaletteDescription = (
+  spec: DynamicVideoModelSpec,
+): string | undefined => {
+  const rawDescription = typeof spec.description === "string" ? spec.description.trim() : "";
+  const label = String(spec.label || spec.key || "").trim();
+  const segments: string[] = [];
+  if (rawDescription && rawDescription.toLowerCase() !== label.toLowerCase()) {
+    segments.push(rawDescription);
+  }
+  const resolutions = resolveDynamicResolutionOptions(spec).map((item) => item.label);
+  const durations = resolveDynamicDurationOptions(spec).map((item) => item.value);
+  const specSummary: string[] = [];
+  if (resolutions.length > 0) {
+    specSummary.push(resolutions.join("/"));
+  }
+  if (durations.length > 1) {
+    specSummary.push(`${durations[0]}-${durations[durations.length - 1]}s`);
+  } else if (durations.length === 1) {
+    specSummary.push(`${durations[0]}s`);
+  }
+  if (segments.length === 0 && specSummary.length > 0) {
+    segments.push(specSummary.join(" · "));
+  }
+  const result = segments.join(" · ").trim();
+  return result || rawDescription || undefined;
+};
+
+/**
+ * Synthesizes standalone Node Palette entries (under the `video` category) for enabled
+ * dynamic `new-api` video models, strictly deduplicated against existing static/configured
+ * palette entries so configured nodes on live environments never appear twice.
+ */
+export const synthesizeDynamicVideoPaletteEntries = (
+  models: ReadonlyArray<DynamicVideoModelSpec> | null | undefined,
+  existingConfigs: ReadonlyArray<DynamicVideoPaletteExistingConfig> | null | undefined = [],
+): DynamicVideoPaletteEntry[] => {
+  const dedupedModels = dedupeDynamicVideoModels(models);
+  if (dedupedModels.length === 0) return [];
+
+  const existingTokens = new Set<string>();
+  for (const config of existingConfigs || []) {
+    if (!config || typeof config !== "object") continue;
+    addPaletteDedupeTokens(existingTokens, config.nodeKey);
+    addPaletteDedupeTokens(existingTokens, config.nameZh);
+    addPaletteDedupeTokens(existingTokens, config.nameEn);
+    const metadata = asRecord(config.metadata);
+    if (!metadata) continue;
+    addPaletteDedupeTokens(existingTokens, metadata.managedModelKey);
+    addPaletteDedupeTokens(existingTokens, metadata.dynamicVideoModelKey);
+    addPaletteDedupeTokens(existingTokens, metadata.model);
+    addPaletteDedupeTokens(existingTokens, metadata.paletteVariantKey);
+    if (Array.isArray(metadata.modelKeys)) {
+      for (const item of metadata.modelKeys) addPaletteDedupeTokens(existingTokens, item);
+    }
+    if (Array.isArray(metadata.supportedModels)) {
+      for (const item of metadata.supportedModels) addPaletteDedupeTokens(existingTokens, item);
+    }
+  }
+
+  const entries: DynamicVideoPaletteEntry[] = [];
+  for (let index = 0; index < dedupedModels.length; index += 1) {
+    const spec = dedupedModels[index];
+    const modelKey = String(spec.key || spec.value || "").trim();
+    const label = String(spec.label || modelKey).trim() || modelKey;
+    if (!modelKey) continue;
+
+    const candidateTokens = [
+      normalizePaletteToken(modelKey),
+      compactPaletteIdentifier(modelKey),
+      normalizePaletteToken(spec.value),
+      compactPaletteIdentifier(spec.value),
+      normalizePaletteToken(label),
+      compactPaletteIdentifier(label),
+      normalizePaletteToken(`${DYNAMIC_VIDEO_PALETTE_PREFIX}${modelKey}`),
+    ].filter(Boolean);
+
+    if (candidateTokens.some((token) => existingTokens.has(token))) {
+      continue;
+    }
+
+    const defaults = resolveDynamicDefaults(spec);
+    const defaultCredits =
+      resolveDynamicCredits(spec, {
+        duration: defaults.clipDuration,
+        resolution: defaults.resolution,
+      }) ?? 0;
+    const description = buildDynamicVideoPaletteDescription(spec);
+    const variantKey = `${DYNAMIC_VIDEO_PALETTE_PREFIX}${modelKey}`;
+    const tags = Array.isArray(spec.tags)
+      ? spec.tags.map((item) => String(item || "").trim()).filter(Boolean)
+      : [];
+    const capabilities = Array.isArray(spec.capabilities)
+      ? spec.capabilities.map((item) => String(item || "").trim()).filter(Boolean)
+      : [];
+
+    entries.push({
+      nodeKey: variantKey,
+      nameZh: label,
+      nameEn: label,
+      category: "video",
+      status: "normal",
+      creditsPerCall: defaultCredits,
+      serviceType: "new-api-video",
+      sortOrder: 900 + index,
+      ...(description ? { description } : {}),
+      metadata: {
+        type: "doubaoVideo",
+        flowNodeType: "doubaoVideo",
+        paletteVariantKey: variantKey,
+        dynamicVideoProvider: "new-api",
+        dynamicVideoModelKey: modelKey,
+        dynamicStandalone: true,
+        managedModelKey: modelKey,
+        tags,
+        capabilities,
+        defaultData: buildDynamicVideoNodeDefaultData(spec),
+        nodeConfig: {
+          flowNodeType: "doubaoVideo",
+          taskType: "video",
+          ...(description ? { description } : {}),
+        },
+      },
+    });
+
+    candidateTokens.forEach((token) => existingTokens.add(token));
+  }
+
+  return entries;
+};
+
+/**
+ * Matches a node palette entry against a search query across nodeKey, localized names,
+ * description/caption, dynamic model keys, tags, and capabilities (both substring and compact match).
+ */
+export const matchesNodePaletteSearch = (
+  config: DynamicVideoPaletteExistingConfig,
+  searchTerm: string,
+  extraCaption?: string,
+): boolean => {
+  const normalizedTerm = normalizePaletteToken(searchTerm);
+  if (!normalizedTerm) return true;
+
+  const metadata = asRecord(config.metadata);
+  const nodeConfig = asRecord(metadata?.nodeConfig);
+  const tags = Array.isArray(metadata?.tags) ? metadata.tags : [];
+  const capabilities = Array.isArray(metadata?.capabilities) ? metadata.capabilities : [];
+  const fields: unknown[] = [
+    config.nodeKey,
+    config.nameZh,
+    config.nameEn,
+    config.description,
+    extraCaption,
+    nodeConfig?.description,
+    metadata?.managedModelKey,
+    metadata?.dynamicVideoModelKey,
+    metadata?.model,
+    ...tags,
+    ...capabilities,
+  ];
+
+  const searchText = fields
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join(" ")
+    .toLowerCase();
+
+  if (searchText.includes(normalizedTerm)) return true;
+
+  const compactTerm = compactPaletteIdentifier(normalizedTerm);
+  if (compactTerm.length >= 2) {
+    const compactHaystack = fields
+      .map((value) => compactPaletteIdentifier(value))
+      .filter(Boolean)
+      .join(" ");
+    if (compactHaystack.includes(compactTerm)) return true;
+  }
+
+  return false;
+};

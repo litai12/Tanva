@@ -133,6 +133,9 @@ type Props = {
     viduModel?: ViduModel;
     seedanceModel?: SeedanceModel;
     dynamicModelSpec?: DynamicVideoModelSpec;
+    dynamicVideoProvider?: "new-api";
+    dynamicNodeTitle?: string;
+    dynamicStandalone?: boolean;
     hailuoModel?: "h3";
     hailuoMode?: HailuoMode;
     hailuoModelSpec?: HailuoModelCatalog["models"][number];
@@ -828,6 +831,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const seedanceModel: SeedanceModel = normalizeSeedanceModelValue(data.seedanceModel);
   const isNativeSeedanceModel = isSeedanceModel && isNativeSeedanceModelValue(seedanceModel);
   const isDynamicSeedanceModel = isSeedanceModel && !isNativeSeedanceModel;
+  const isDynamicStandaloneNode = isDynamicSeedanceModel && data.dynamicStandalone === true;
   const activeDynamicModel = React.useMemo(
     () =>
       isDynamicSeedanceModel
@@ -1196,6 +1200,15 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     ? PROVIDER_CONFIG.kling
     : PROVIDER_CONFIG[provider] || PROVIDER_CONFIG["kling"];
   const displayTitle = React.useMemo(() => {
+    if (isDynamicSeedanceModel) {
+      const dynamicTitle =
+        activeDynamicModel?.label?.trim() ||
+        (typeof data.dynamicNodeTitle === "string" ? data.dynamicNodeTitle.trim() : "") ||
+        seedanceModel;
+      if (dynamicTitle) {
+        return dynamicTitle;
+      }
+    }
     const zhTitle = typeof data.nodeConfigNameZh === "string" && data.nodeConfigNameZh.trim()
       ? data.nodeConfigNameZh.trim()
       : providerInfo.zh;
@@ -1205,7 +1218,17 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
     const normalizedZhTitle = stripVideoGenerationSuffix(zhTitle) || providerInfo.zh;
     const normalizedEnTitle = stripVideoGenerationSuffix(enTitle) || providerInfo.name;
     return isZh ? normalizedZhTitle : normalizedEnTitle;
-  }, [data.nodeConfigNameEn, data.nodeConfigNameZh, isZh, providerInfo.name, providerInfo.zh]);
+  }, [
+    activeDynamicModel?.label,
+    data.dynamicNodeTitle,
+    data.nodeConfigNameEn,
+    data.nodeConfigNameZh,
+    isDynamicSeedanceModel,
+    isZh,
+    providerInfo.name,
+    providerInfo.zh,
+    seedanceModel,
+  ]);
   const supportedModels = React.useMemo(
     () =>
       Array.isArray(nodeConfigMetadata.supportedModels)
@@ -1393,6 +1416,8 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
           ? isDynamicSeedanceModel
             ? data.resolution.trim()
             : data.resolution.trim().toUpperCase()
+          : isDynamicSeedanceModel
+          ? resolveDynamicDefaults(activeDynamicModel).resolution
           : undefined,
       aspectRatio:
         seedance25OmniReferenceTaskType === "edit" ||
@@ -1498,7 +1523,9 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
   const selectedCredits = isHailuoModel
     ? hailuoCatalogCredits
     : isDynamicSeedanceModel
-    ? backendCredits ?? dynamicCatalogCredits
+    ? typeof backendCredits === "number" && backendCredits > 0
+      ? backendCredits
+      : dynamicCatalogCredits
     : backendCredits;
   const hasRunCredits = typeof selectedCredits === "number" && selectedCredits > 0;
   const showRunCredits = hasRunCredits;
@@ -1999,6 +2026,10 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         }
       }
 
+      if (isDynamicStandaloneNode) {
+        return dynamicOptions;
+      }
+
       return [...nativeOptions, ...dynamicOptions];
     },
     [
@@ -2007,6 +2038,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       dynamicCatalogModels,
       dynamicModelOffline,
       isDynamicSeedanceModel,
+      isDynamicStandaloneNode,
       isSeed2FamilyNode,
       lt,
       managedRoutesMetadata?.modelKey,
@@ -2321,7 +2353,15 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       lt("生成时长：3-10 秒", "Output duration: 3-10s"),
       lt("分辨率/尺寸：720P；16:9、9:16、1:1", "Resolution/ratio: 720P; 16:9, 9:16, 1:1"),
     ];
-  }, [isSeedance20Model, isSeedanceModel, lt, seedanceModel]);
+  }, [
+    activeDynamicModel,
+    dynamicMode,
+    isDynamicSeedanceModel,
+    isSeedance20Model,
+    isSeedanceModel,
+    lt,
+    seedanceModel,
+  ]);
   const seedanceModeOptions = React.useMemo(
     () =>
       isSeedance20Model
@@ -2813,6 +2853,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
           generateAudio: data.generateAudio,
         });
         const nextSpec = resolveDynamicModeHandleSpec(targetDynamicModel, defaults.mode);
+        const nextLabel = targetDynamicModel.label || targetDynamicModel.key;
         pruneNodeEdgesToHandleSpec(nextSpec);
         window.dispatchEvent(
           new CustomEvent("flow:updateNodeData", {
@@ -2821,11 +2862,21 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
               patch: {
                 seedanceModel: targetDynamicModel.key,
                 seedanceMode: defaults.mode,
+                videoMode: defaults.mode,
                 clipDuration: defaults.clipDuration,
+                duration: defaults.clipDuration,
                 resolution: defaults.resolution,
                 aspectRatio: defaults.aspectRatio,
                 generateAudio: defaults.generateAudio,
                 dynamicModelSpec: targetDynamicModel,
+                dynamicVideoProvider: "new-api",
+                dynamicNodeTitle: nextLabel,
+                ...(isDynamicStandaloneNode
+                  ? {
+                      nodeConfigNameZh: nextLabel,
+                      nodeConfigNameEn: nextLabel,
+                    }
+                  : {}),
                 managedModelKey: targetDynamicModel.key,
                 vendorKey: "new_api",
                 platformKey: "new_api",
@@ -2905,6 +2956,8 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
               ...(isDynamicSeedanceModel
                 ? {
                     dynamicModelSpec: undefined,
+                    dynamicVideoProvider: undefined,
+                    dynamicNodeTitle: undefined,
                     managedModelKey: undefined,
                     vendorKey: undefined,
                     platformKey: undefined,
@@ -2925,6 +2978,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       dynamicCatalogModels,
       id,
       isDynamicSeedanceModel,
+      isDynamicStandaloneNode,
       isSeedance20LockedOption,
       lt,
       pruneNodeEdgesToHandleSpec,
@@ -3602,7 +3656,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         type='source'
         position={Position.Right}
         id='video'
-        style={{ top: "50%" }}
+        style={{ top: "76%" }}
         onMouseEnter={() => setHover("video-out")}
         onMouseLeave={() => setHover(null)}
       />
@@ -3705,7 +3759,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
       {hover === "video-out" && (
         <div
           className='flow-tooltip'
-          style={{ right: -8, top: "50%", transform: "translate(100%, -50%)" }}
+          style={{ right: -8, top: "76%", transform: "translate(100%, -50%)" }}
         >
           video
         </div>
@@ -3785,7 +3839,12 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
               onClick={onRun}
               onMouseDown={handleButtonMouseDown}
               disabled={Boolean(seedanceGenerationUnavailableMessage)}
-              title={seedanceGenerationUnavailableMessage}
+              title={
+                seedanceGenerationUnavailableMessage ||
+                (showRunCredits
+                  ? `${lt("本次消耗", "Cost")}: ${selectedCredits} ${lt("积分", "credits")}`
+                  : lt("运行", "Run"))
+              }
               style={{
                 width: showRunCredits ? "auto" : 36,
                 minWidth: showRunCredits ? 64 : 36,
@@ -4178,7 +4237,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
                   );
                 })}
               </div>
-              {provider === "doubao" && seedance20RestrictedForCurrentUser ? (
+              {provider === "doubao" && !isDynamicStandaloneNode && seedance20RestrictedForCurrentUser ? (
                 <div
                   style={{
                     marginTop: 6,
@@ -4368,6 +4427,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            paddingRight: 4,
           }}
         >
           <span>{lt("时长", "Duration")}</span>
@@ -4958,7 +5018,7 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
         </div>
       )}
 
-      {isSeedanceModel && seedanceConstraintTips.length > 0 && (
+      {isSeedanceModel && (seedanceConstraintTips.length > 0 || (isDynamicSeedanceModel && showRunCredits)) && (
         <div
           style={{
             marginBottom: 8,
@@ -4971,6 +5031,25 @@ function GenericVideoNodeInner({ id, data, selected }: Props) {
             lineHeight: 1.45,
           }}
         >
+          {isDynamicSeedanceModel && showRunCredits && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: seedanceConstraintTips.length > 0 ? 4 : 0,
+                paddingBottom: seedanceConstraintTips.length > 0 ? 4 : 0,
+                borderBottom: seedanceConstraintTips.length > 0 ? "1px dashed #e2e8f0" : "none",
+                color: "#0f172a",
+                fontWeight: 600,
+              }}
+            >
+              <span>{lt("预计消耗", "Estimated cost")}</span>
+              <span style={{ color: "#d97706" }}>
+                {selectedCredits} {lt("积分", "credits")}
+              </span>
+            </div>
+          )}
           {seedanceConstraintTips.map((tip, index) => (
             <div key={`${tip}-${index}`}>• {tip}</div>
           ))}
