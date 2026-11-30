@@ -21,6 +21,7 @@ import { fetchWithAuth, IMAGE_REQUEST_TIMEOUT_MS } from "./authFetch";
 import { logger } from "@/utils/logger";
 import { imageUploadService } from "./imageUploadService";
 import { isRemoteUrl } from "@/utils/imageSource";
+import { SEEDREAM_IMAGE_MODEL as SEEDREAM5_IMAGE_MODEL } from "@/services/seedreamModel";
 
 // 后端基础地址，统一从 .env 读取；无配置则默认 http://localhost:4000
 const API_BASE_URL =
@@ -33,7 +34,6 @@ const BANANA_25_IMAGE_MODEL = "gemini-2.5-flash-image-preview";
 const BANANA_31_IMAGE_MODEL = "gemini-3.1-flash-image-preview";
 const DEEPSEEK_V41_FLASH_MODEL = "deepseek-v4.1-flash";
 const RUNNINGHUB_IMAGE_MODEL = "runninghub-su-effect";
-const SEEDREAM5_IMAGE_MODEL = "doubao-seedream-5-0-260128";
 const SEEDREAM_PROVIDER_CACHE_TTL_MS = 30_000;
 
 export type SeedreamProviderType = "doubao" | "watcha";

@@ -3699,7 +3699,7 @@ const DEFAULT_MODEL_CATALOG: ManagedModelConfig[] = [
   },
   {
     modelKey: "seedream5",
-    modelName: "Seedream 5.0",
+    modelName: "Seedream 5.0 Pro",
     taskType: "image",
     enabled: true,
     defaultVendor: "seedream5",
@@ -3708,15 +3708,15 @@ const DEFAULT_MODEL_CATALOG: ManagedModelConfig[] = [
         {
           modelKey: "seedream5",
           taskType: "image",
-          vendors: [{ vendorKey: "seedream5", creditsPerCall: 30 }],
+          vendors: [{ vendorKey: "seedream5", creditsPerCall: 90 }],
           defaultVendor: "seedream5",
         },
         {
           flowNodeType: "seedream5",
           nodeKey: "seedream5",
           category: "image",
-          creditsPerCall: 30,
-          description: "Seedream 5.0 图像生成",
+          creditsPerCall: 90,
+          description: "Seedream 5.0 Pro 图像生成",
         }
       ),
     },
@@ -3724,13 +3724,13 @@ const DEFAULT_MODEL_CATALOG: ManagedModelConfig[] = [
       {
         vendorKey: "seedream5",
         platformKey: "seedream5",
-        label: "Seedream 5.0",
+        label: "Seedream 5.0 Pro",
         enabled: true,
         route: "legacy",
         provider: "seedream5",
         modelName: "Seedream",
-        modelVersion: "5.0",
-        creditsPerCall: 30,
+        modelVersion: "5.0-pro",
+        creditsPerCall: 90,
       },
     ],
   },
@@ -4987,7 +4987,7 @@ const MANAGED_MODEL_SUPPORTED_MODELS_MAP: Record<string, string[]> = {
   "gemini-2.5-image-blend": ["gemini-2.5-flash-image-preview"],
   "gemini-2.5-image-analyze": ["gemini-2.5-flash-image-preview"],
   "gemini-3.1-image-analyze": ["gemini-3.1-flash-image-preview"],
-  "seedream5": ["doubao-seedream-5-0-260128"],
+  "seedream5": ["doubao-seedream-5-0-pro-260628"],
   "midjourney": ["midjourney-v7", "midjourney-v8", "midjourney-niji-7"],
   "wan-2.6": ["wan2.6-t2v", "wan2.6-i2v"],
   "wan-2.6-r2v": ["wan2.6-r2v"],
@@ -5017,7 +5017,7 @@ const MANAGED_MODEL_SERVICE_TYPE_MAP: Record<string, string> = {
   "gemini-2.5-image-blend": "gemini-2.5-image-blend",
   "gemini-2.5-image-analyze": "gemini-2.5-image-analyze",
   "gemini-3.1-image-analyze": "gemini-3.1-image-analyze",
-  "seedream5": "doubao-seedream-5-0-260128",
+  "seedream5": "doubao-seedream-5-0-pro-260628",
   "midjourney": "midjourney-imagine",
   "wan-2.6": "wan26-video",
   "wan-2.6-r2v": "wan26-r2v",
@@ -5169,7 +5169,7 @@ const MANAGED_IMAGE_PRICING_CONFIG_MAP: Record<
   },
   "seedream5": {
     modes: [{ value: "generate", label: "文生图" }],
-    imageSizes: ["1K", "2K", "4K"],
+    imageSizes: ["1K", "2K"],
     qualities: ["standard", "hd"],
     outputCounts: [1, 2, 4],
     referenceImageCounts: [0],
@@ -7936,19 +7936,6 @@ function ApiRecordsTab() {
   );
 }
 
-const SEEDREAM5_PROVIDER_OPTIONS = [
-  {
-    value: "doubao",
-    label: "豆包",
-    description: "使用豆包 Seedream 5.0 通道（ARK）",
-  },
-  {
-    value: "watcha",
-    label: "观猹",
-    description: "使用观猹 Seedream 5.0 通道（tokendance.agent-universe.cn）",
-  },
-];
-
 const BANANA_PROVIDER_OPTIONS = [
   {
     value: "apimart",
@@ -10638,7 +10625,6 @@ function SettingsTab() {
   const [settings, setSettings] = useState<SystemSetting[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [seedream5Provider, setSeedream5Provider] = useState("doubao");
   const [bananaProvider, setBananaProvider] = useState("auto");
   const [bananaTextProvider, setBananaTextProvider] = useState("auto");
 
@@ -10657,10 +10643,6 @@ function SettingsTab() {
     try {
       const result = await getSettings();
       setSettings(result);
-      const seedreamSetting = result.find((s) => s.key === "seedream5_provider");
-      if (seedreamSetting) {
-        setSeedream5Provider(seedreamSetting.value);
-      }
       const bananaSetting = result.find((s) => s.key === "banana_provider");
       if (bananaSetting) {
         const normalizedProvider =
@@ -10791,23 +10773,6 @@ function SettingsTab() {
     }
   };
 
-  const handleSaveSeedream5Provider = async () => {
-    setSaving(true);
-    try {
-      await upsertSetting({
-        key: "seedream5_provider",
-        value: seedream5Provider,
-        description: "Seedream 5.0 图像通道供应商选择（豆包 / 观猹）",
-      });
-      alert("保存成功");
-      loadSettings();
-    } catch (error: any) {
-      alert(error.message || "保存失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleSaveBananaTextProvider = async () => {
     setSaving(true);
     try {
@@ -10831,45 +10796,6 @@ function SettingsTab() {
 
   return (
     <div className='space-y-6'>
-      <div className='bg-white rounded-lg border p-6 shadow-sm'>
-        <h3 className='text-lg font-semibold mb-4'>Seedream 5.0 通道设置</h3>
-        <p className='text-sm text-gray-500 mb-4'>
-          选择 Seedream 5.0 使用的供应商通道，可在豆包与观猹之间切换。
-        </p>
-        <div className='space-y-3'>
-          {SEEDREAM5_PROVIDER_OPTIONS.map((option) => (
-            <label
-              key={option.value}
-              className={`flex items-start gap-3 p-3 border rounded-lg cursor-pointer transition ${
-                seedream5Provider === option.value
-                  ? "border-blue-500 bg-blue-50"
-                  : "border-gray-200 hover:border-gray-300"
-              }`}
-            >
-              <input
-                type='radio'
-                name='seedream5Provider'
-                value={option.value}
-                checked={seedream5Provider === option.value}
-                onChange={(e) => setSeedream5Provider(e.target.value)}
-                className='mt-1'
-              />
-              <div>
-                <div className='font-medium'>{option.label}</div>
-                <div className='text-sm text-gray-500'>
-                  {option.description}
-                </div>
-              </div>
-            </label>
-          ))}
-        </div>
-        <div className='mt-4'>
-          <Button onClick={handleSaveSeedream5Provider} disabled={saving}>
-            {saving ? "保存中..." : "保存设置"}
-          </Button>
-        </div>
-      </div>
-
       <div className='bg-white rounded-lg border p-6 shadow-sm'>
         <h3 className='text-lg font-semibold mb-4'>Banana 图像生成设置</h3>
         <p className='text-sm text-gray-500 mb-4'>

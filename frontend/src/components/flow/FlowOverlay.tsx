@@ -336,6 +336,7 @@ import {
 import { useCollab } from "@/collab/CollabContext";
 import type { NodePatchPayload, NodeLockPayload, TaskStatusPayload } from "@/collab/types";
 import { colorFor } from "@/collab/presenceColors";
+import { SEEDREAM_IMAGE_MODEL, SEEDREAM_MODEL_VERSION } from "@/services/seedreamModel";
 
 // 兼容历史多图输入句柄：将 targetHandle img1/img2/... 归一化到 img
 const FLOW_VIDEO_GENERATION_NODE_TYPES = new Set([
@@ -11227,7 +11228,7 @@ function FlowInner() {
           ? {
               status: "idle" as const,
               images: [],
-              modelVersion: "5.0" as const,
+              modelVersion: SEEDREAM_MODEL_VERSION,
               size: "2K",
               batchMode: false,
               batchCount: 4,
@@ -23790,28 +23791,12 @@ const VIDEO_NODE_REGENERATE_COOLDOWN_MS = 10_000;
           const seedreamSizeForAPI = normalizeSeedreamSizeForAPI(
             (node.data as any)?.size
           );
-          const seedreamModelVersion =
-            (node.data as any)?.modelVersion === "4.0"
-              ? "4.0"
-              : (node.data as any)?.modelVersion === "4.5"
-              ? "4.5"
-              : (node.data as any)?.modelVersion === "5.0-pro"
-              ? "5.0-pro"
-              : "5.0";
-          const seedreamModelId =
-            seedreamModelVersion === "4.0"
-              ? "doubao-seedream-4-0-250828"
-              : seedreamModelVersion === "4.5"
-              ? "doubao-seedream-4-5-251128"
-              : seedreamModelVersion === "5.0-pro"
-              ? "doubao-seedream-5-0-pro-260628"
-              : "doubao-seedream-5-0-260128";
-
+          // 旧项目节点可能保存了已下线的 4.0/4.5/5.0，执行一律走 5.0 Pro（见 services/seedreamModel.ts）
           const result = await generateImageViaAPI({
             prompt: promptText || "",
             aiProvider: "seedream5",
-            modelVersion: seedreamModelVersion,
-            model: seedreamModelId,
+            modelVersion: SEEDREAM_MODEL_VERSION,
+            model: SEEDREAM_IMAGE_MODEL,
             imageSize: seedreamSizeForAPI,
             imageUrls: imageDatas.length > 0 ? imageDatas : undefined,
             batchMode: false,

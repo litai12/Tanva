@@ -19,12 +19,12 @@ import {
   TaskStatusPayload,
 } from '../../team-collab/types';
 import { CreditChargeService, type ChargeHandle } from '../../team-credits/credit-charge.service';
-import { Seedream5Service } from './seedream5.service';
 import { bufferResponseWithLimit } from '../../common/http-buffer.util';
 import { resolveImageTaskRuntimeConfig } from './image-task-runtime.config';
 import { needsToapisReferencePreparation } from './image-reference-preparation.service';
 import { applyWatermarkToBuffer } from './watermark.util';
 import { WatermarkEntitlementService } from './watermark-entitlement.service';
+import { SEEDREAM_IMAGE_MODEL } from '../seedream-model';
 
 const IMAGE_TASK_RUNTIME_CONFIG = resolveImageTaskRuntimeConfig();
 
@@ -37,29 +37,13 @@ export type ImageTaskStatus = 'queued' | 'processing' | 'succeeded' | 'failed';
 function resolveTaskServiceType(
   taskType: ImageTaskType,
   model?: string,
-  modelVersion?: string,
 ): string {
   const normalizedModel = model?.trim().toLowerCase();
   switch (taskType) {
     case 'generate':
       if (normalizedModel?.includes('gpt-image-2')) return 'gpt-image-2';
-      if (normalizedModel?.includes('seedream')) {
-        // 与 Seedream5Service.resolveDoubaoModel 保持同一优先级：显式 modelVersion 优先，model 子串兜底
-        const normalizedVersion = modelVersion?.trim().toLowerCase();
-        if (normalizedVersion === '5.0-pro' || normalizedVersion === '5-0-pro' || normalizedVersion === '5.0pro') {
-          return 'doubao-seedream-5-0-pro-260628';
-        }
-        if (normalizedVersion === '4.0' || normalizedVersion === '4.5' || normalizedVersion === '5.0') {
-          return 'doubao-seedream-5-0-260128';
-        }
-        if (
-          normalizedModel.includes('seedream-5-0-pro') ||
-          normalizedModel.includes('seedream-5.0-pro')
-        ) {
-          return 'doubao-seedream-5-0-pro-260628';
-        }
-        return 'doubao-seedream-5-0-260128';
-      }
+      // 与 Seedream5Service 执行侧共用同一常量：旧版本已被方舟下线，统一按在役模型计费
+      if (normalizedModel?.includes('seedream')) return SEEDREAM_IMAGE_MODEL;
       if ((normalizedModel?.includes('3.1') || isNanoBanana21Model(normalizedModel))) return 'gemini-3.1-image';
       if (normalizedModel?.includes('2.5')) return 'gemini-2.5-image';
       return 'gemini-3-pro-image';
@@ -139,7 +123,6 @@ export class ImageTaskService {
     @Optional() private readonly collabBus?: CollabEventBus,
     @Optional() private readonly collabLog?: CollabEventLog,
     @Optional() private readonly creditCharge?: CreditChargeService,
-    @Optional() private readonly seedream5Service?: Seedream5Service,
   ) {}
 
   private async publishTaskStatus(
@@ -604,7 +587,7 @@ export class ImageTaskService {
   creditQuoteInput(taskType: ImageTaskType, requestData: Record<string, any>, aiProvider?: string) {
     const model = requestData?.model as string | undefined;
     return {
-      serviceType: resolveTaskServiceType(taskType, model, typeof requestData?.modelVersion === 'string' ? requestData.modelVersion : undefined),
+      serviceType: resolveTaskServiceType(taskType, model),
       model,
       outputImageCount: this.resolveAsyncTaskOutputImageCount(taskType, requestData),
       requestParams: this.buildAsyncTaskCreditRequestParams('quote', taskType, requestData,
@@ -860,28 +843,7 @@ export class ImageTaskService {
     // 解析任务的服务类型
     const model = taskRequestData?.model as string | undefined;
     const taskType = task.type as ImageTaskType;
-    let serviceType = resolveTaskServiceType(
-      taskType,
-      model,
-      typeof taskRequestData?.modelVersion === 'string' ? taskRequestData.modelVersion : undefined,
-    );
-    // Pro 只有 doubao 通道真实提供；watcha 通道实际执行 lite 模型，按普通版计费，避免多扣
-    if (serviceType === 'doubao-seedream-5-0-pro-260628' && this.seedream5Service) {
-      try {
-        const executionInfo = await this.seedream5Service.getProviderExecutionInfoWithOptions({
-          requestedModel: model,
-          requestedModelVersion:
-            typeof taskRequestData?.modelVersion === 'string'
-              ? taskRequestData.modelVersion
-              : undefined,
-        });
-        if (executionInfo.provider === 'watcha') {
-          serviceType = 'doubao-seedream-5-0-260128';
-        }
-      } catch {
-        // 通道信息读取失败时保持原判定，由生成阶段的失败回滚兜底
-      }
-    }
+    const serviceType = resolveTaskServiceType(taskType, model);
     const outputImageCount = this.resolveAsyncTaskOutputImageCount(
       taskType,
       taskRequestData,

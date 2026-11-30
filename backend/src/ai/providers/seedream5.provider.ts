@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { IAIProvider } from './ai-provider.interface';
 import { Seedream5Service } from '../services/seedream5.service';
+import { SEEDREAM_IMAGE_MODEL } from '../seedream-model';
 
 @Injectable()
 export class Seedream5Provider implements IAIProvider {
@@ -31,7 +32,7 @@ export class Seedream5Provider implements IAIProvider {
   }
 
   getProviderInfo(): any {
-    return { name: 'seedream5', model: 'doubao-seedream-5-0-260128' };
+    return { name: 'seedream5', model: SEEDREAM_IMAGE_MODEL };
   }
 
   async generateImage(request: any): Promise<any> {

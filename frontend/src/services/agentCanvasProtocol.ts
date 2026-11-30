@@ -410,8 +410,8 @@ export const TANVA_CAPABILITY_MANIFEST = {
       label: "Seedream 生图",
       purpose: "火山 Seedream 生图，支持批量",
       params: {
-        modelVersion: { type: "string", enum: ["4.0", "4.5", "5.0", "5.0-pro"] },
-        size: { type: "string", enum: ["1K", "2K", "4K"] },
+        modelVersion: { type: "string", enum: ["5.0-pro"] },
+        size: { type: "string", enum: ["1K", "2K"] },
         batchMode: { type: "boolean" },
         batchCount: { type: "number" },
       },

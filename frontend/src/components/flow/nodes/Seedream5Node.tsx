@@ -11,6 +11,11 @@ import { useLocaleText } from "@/utils/localeText";
 import { flowImagePreviewWell, flowLetterboxBackground, useFlowNodeDarkTheme } from "./flowNodeDarkTheme";
 import RunCreditBadge from "./RunCreditBadge";
 import { useImageNodeCreditsPreview } from "../hooks/useImageNodeCreditsPreview";
+import {
+  SEEDREAM_MODEL_VERSION,
+  SEEDREAM_RESOLUTIONS,
+  type SeedreamResolution,
+} from "@/services/seedreamModel";
 
 type Props = {
   id: string;
@@ -43,29 +48,12 @@ const buildImageSrc = (value?: string): string | undefined => {
   return toRenderableImageSrc(trimmed) || undefined;
 };
 
-type SeedreamResolution = "1K" | "2K" | "3K" | "4K";
-
-const resolveSeedreamResolutionOptions = (
-  modelVersion: "4.0" | "4.5" | "5.0" | "5.0-pro"
-): SeedreamResolution[] =>
-  modelVersion === "4.0"
-    ? ["1K", "2K", "4K"]
-    : modelVersion === "4.5"
-      ? ["2K", "4K"]
-      : modelVersion === "5.0-pro"
-        ? ["1K", "2K"]
-        : ["2K", "3K", "4K"];
-
-const normalizeSeedreamResolution = (
-  value: string,
-  allowed: SeedreamResolution[]
-): SeedreamResolution => {
+// 旧版本（4.0/4.5/5.0）已被方舟下线，保存的 3K/4K 等尺寸统一回落到 2K（与后端执行一致）
+const normalizeSeedreamResolution = (value: string): SeedreamResolution => {
   const normalized = value.trim().toUpperCase();
-  if (allowed.includes(normalized as SeedreamResolution)) {
-    return normalized as SeedreamResolution;
-  }
-  if (allowed.includes("2K")) return "2K";
-  return allowed[0];
+  return (SEEDREAM_RESOLUTIONS as readonly string[]).includes(normalized)
+    ? (normalized as SeedreamResolution)
+    : "2K";
 };
 
 function Seedream5Node({ id, data, selected }: Props) {
@@ -91,21 +79,8 @@ function Seedream5Node({ id, data, selected }: Props) {
     typeof data.size === "string" && data.size.trim().length > 0
       ? data.size.trim()
       : "2K";
-  const modelVersionValue =
-    data.modelVersion === "4.0" ||
-    data.modelVersion === "4.5" ||
-    data.modelVersion === "5.0" ||
-    data.modelVersion === "5.0-pro"
-      ? data.modelVersion
-      : "5.0";
-  const availableResolutionOptions = React.useMemo(
-    () => resolveSeedreamResolutionOptions(modelVersionValue),
-    [modelVersionValue]
-  );
-  const sizePresetValue = React.useMemo(
-    () => normalizeSeedreamResolution(rawSizeValue, availableResolutionOptions),
-    [availableResolutionOptions, rawSizeValue]
-  );
+  const modelVersionValue = SEEDREAM_MODEL_VERSION;
+  const sizePresetValue = normalizeSeedreamResolution(rawSizeValue);
 
   const [hover, setHover] = React.useState<string | null>(null);
   const [showHelp, setShowHelp] = React.useState(false);
@@ -158,15 +133,14 @@ function Seedream5Node({ id, data, selected }: Props) {
     [id]
   );
 
+  // 旧项目节点可能保存了已下线的版本/尺寸，打开时就地迁移，保证显示、计费预览与实际执行一致
   React.useEffect(() => {
-    const normalized = normalizeSeedreamResolution(
-      rawSizeValue,
-      availableResolutionOptions
-    );
-    if (normalized !== rawSizeValue.toUpperCase()) {
-      updateData({ size: normalized });
-    }
-  }, [availableResolutionOptions, rawSizeValue, updateData]);
+    const normalized = normalizeSeedreamResolution(rawSizeValue);
+    const patch: Partial<typeof data> = {};
+    if (normalized !== rawSizeValue.toUpperCase()) patch.size = normalized;
+    if (data.modelVersion !== SEEDREAM_MODEL_VERSION) patch.modelVersion = SEEDREAM_MODEL_VERSION;
+    if (Object.keys(patch).length > 0) updateData(patch);
+  }, [data.modelVersion, rawSizeValue, updateData]);
 
   const onRun = React.useCallback(() => {
     data.onRun?.(id);
@@ -355,15 +329,9 @@ function Seedream5Node({ id, data, selected }: Props) {
           onPointerDownCapture={stopNodeDrag}
           onMouseDownCapture={stopNodeDrag}
         >
-          {availableResolutionOptions.map((option) => (
+          {SEEDREAM_RESOLUTIONS.map((option) => (
             <option key={option} value={option}>
-              {option === "1K"
-                ? lt("1K 高清", "1K HD")
-                : option === "2K"
-                  ? lt("2K 超清", "2K HD")
-                  : option === "3K"
-                    ? lt("3K 高清", "3K Ultra HD")
-                    : lt("4K 超清", "4K Ultra HD")}
+              {option === "1K" ? lt("1K 高清", "1K HD") : lt("2K 超清", "2K HD")}
             </option>
           ))}
         </select>
@@ -372,37 +340,19 @@ function Seedream5Node({ id, data, selected }: Props) {
           <label style={{ display: "block", fontSize: 12, color: "#6b7280", marginBottom: 2 }}>
             {lt("模型版本", "Model")}
           </label>
-          <select
-            value={modelVersionValue}
-            onChange={(e) =>
-              updateData({
-                modelVersion:
-                  e.target.value === "4.0"
-                    ? "4.0"
-                    : e.target.value === "4.5"
-                      ? "4.5"
-                      : e.target.value === "5.0-pro"
-                        ? "5.0-pro"
-                        : "5.0",
-              })
-            }
+          <div
             style={{
               width: "100%",
               fontSize: 12,
               padding: "4px 6px",
               borderRadius: 6,
               border: "1px solid #e5e7eb",
-              outline: "none",
-              background: "#fff",
+              background: "#f9fafb",
+              color: "#374151",
             }}
-            onPointerDownCapture={stopNodeDrag}
-            onMouseDownCapture={stopNodeDrag}
           >
-            <option value="4.0">Seedream 4.0</option>
-            <option value="5.0">Seedream 5.0</option>
-            <option value="5.0-pro">Seedream 5.0 Pro</option>
-            <option value="4.5">Seedream 4.5</option>
-          </select>
+            Seedream 5.0 Pro
+          </div>
         </div>
       {/* 鍥剧墖棰勮 */}
       <div

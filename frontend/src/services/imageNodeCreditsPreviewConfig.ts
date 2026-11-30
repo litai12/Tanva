@@ -1,4 +1,5 @@
 import { getToapiImageSettings, isToapiImageModel, resolveNanoImageModelForRoute, getToapiImageRoute } from "./toapiImageModels";
+import { SEEDREAM_IMAGE_MODEL, SEEDREAM_MODEL_VERSION } from "./seedreamModel";
 
 type ImageNodeType =
   | "generate"
@@ -203,31 +204,14 @@ export const buildImageNodeCreditsPreviewConfig = ({
 
   if (nodeType === "seedream5") {
     const modelKey = resolveManagedModelKey(nodeType, provider, managedModelKey);
-    const normalizedSeedreamModelVersion =
-      modelVersion === "4.0" ||
-      modelVersion === "4.5" ||
-      modelVersion === "5.0" ||
-      modelVersion === "5.0-pro"
-        ? modelVersion
-        : "5.0";
-    const seedreamModelId =
-      normalizedSeedreamModelVersion === "4.0"
-        ? "doubao-seedream-4-0-250828"
-        : normalizedSeedreamModelVersion === "4.5"
-        ? "doubao-seedream-4-5-251128"
-        : normalizedSeedreamModelVersion === "5.0-pro"
-        ? "doubao-seedream-5-0-pro-260628"
-        : "doubao-seedream-5-0-260128";
+    // 旧版本已被方舟下线，任何保存的 modelVersion 都按 5.0 Pro 预览（与后端执行/计费一致）
     return {
-      serviceType:
-        normalizedSeedreamModelVersion === "5.0-pro"
-          ? "doubao-seedream-5-0-pro-260628"
-          : "doubao-seedream-5-0-260128",
-      model: seedreamModelId,
+      serviceType: SEEDREAM_IMAGE_MODEL,
+      model: SEEDREAM_IMAGE_MODEL,
       requestParams: {
         aiProvider: "seedream5",
-        modelVersion: normalizedSeedreamModelVersion,
-        model: seedreamModelId,
+        modelVersion: SEEDREAM_MODEL_VERSION,
+        model: SEEDREAM_IMAGE_MODEL,
         imageSize: normalizeSeedreamSize(imageSize),
         referenceImageCount: safeReferenceCount,
         modelKey,

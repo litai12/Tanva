@@ -1,16 +1,10 @@
 import { recordImageRejection, recordRemoteImages } from './image-execution-state';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaService } from '../../prisma/prisma.service';
+import { SEEDREAM_IMAGE_MODEL } from '../seedream-model';
 
 export type Seedream5ProviderType = 'doubao' | 'watcha';
 export const SEEDREAM5_PROVIDER_SETTING_KEY = 'seedream5_provider';
-export type Seedream5ModelVersion = '4.0' | '4.5' | '5.0' | '5.0-pro';
-
-const DOUBAO_SEEDREAM_50_PRO_MODEL = 'doubao-seedream-5-0-pro-260628';
-const DOUBAO_SEEDREAM_50_MODEL = 'doubao-seedream-5-0-260128';
-const DOUBAO_SEEDREAM_45_MODEL = 'doubao-seedream-4-5-251128';
-const DOUBAO_SEEDREAM_40_MODEL = 'doubao-seedream-4-0-250828';
 
 interface Seedream5ProviderConfig {
   provider: Seedream5ProviderType;
@@ -25,15 +19,11 @@ export class Seedream5Service {
   private readonly logger = new Logger(Seedream5Service.name);
   private readonly newApiKey: string;
   private readonly newApiBaseUrl: string;
-  private readonly watchaModel: string;
 
   private static readonly SIZE_PRESETS = new Set(['1K', '2K', '3K', '4K']);
   private static readonly DIMENSION_PATTERN = /^(\d{3,5})\s*[xX]\s*(\d{3,5})$/;
 
-  constructor(
-    private readonly config: ConfigService,
-    private readonly prisma: PrismaService,
-  ) {
+  constructor(private readonly config: ConfigService) {
     this.newApiKey = this.normalizeApiKey(
       this.config.get<string>('NEW_API_KEY') ||
         this.config.get<string>('NEW_API_TOKEN') ||
@@ -42,8 +32,6 @@ export class Seedream5Service {
     this.newApiBaseUrl = this.normalizeEndpoint(
       this.config.get<string>('NEW_API_BASE_URL') || 'http://localhost:4458',
     );
-    this.watchaModel =
-      this.config.get<string>('WATCHA_SEEDREAM_MODEL')?.trim() || 'seedream-5.0-lite';
 
     if (!this.newApiKey) {
       this.logger.warn('NEW_API_KEY missing — Seedream5 requests will fail.');
@@ -97,112 +85,22 @@ export class Seedream5Service {
     return '2K';
   }
 
-  private normalizeSizeForProvider(
-    provider: Seedream5ProviderType,
-    size: string,
-  ): string {
-    if (provider === 'watcha' && size.toUpperCase() === '3K') {
-      this.logger.warn('Watcha Seedream does not document 3K size, fallback to 2K');
-      return '2K';
-    }
-    return size;
-  }
-
-  private async getConfiguredProvider(): Promise<Seedream5ProviderType> {
-    try {
-      const setting = await this.prisma.systemSetting.findUnique({
-        where: { key: SEEDREAM5_PROVIDER_SETTING_KEY },
-      });
-      if (setting && (setting.value === 'doubao' || setting.value === 'watcha')) {
-        return setting.value;
-      }
-    } catch (error) {
-      this.logger.warn(
-        `Failed to read seedream5 provider setting: ${
-          error instanceof Error ? error.message : error
-        }`,
-      );
-    }
-    return 'doubao';
-  }
-
-  private normalizeDoubaoModelVersion(value?: string): Seedream5ModelVersion | null {
-    if (typeof value !== 'string') return null;
-    const normalized = value.trim().toLowerCase();
-    if (!normalized) return null;
-    if (normalized === '4.0' || normalized === '4-0' || normalized === '4') return '4.0';
-    if (normalized === '4.5' || normalized === '4-5') return '4.5';
-    if (normalized === '5.0-pro' || normalized === '5-0-pro' || normalized === '5.0pro') return '5.0-pro';
-    if (normalized === '5.0' || normalized === '5-0' || normalized === '5') return '5.0';
-    return null;
-  }
-
-  private resolveDoubaoModel(options?: {
-    requestedModel?: string;
-    requestedModelVersion?: string;
-  }): string {
-    // 显式 modelVersion 优先：version-only 请求时 model 会被上层自动填成默认普通版，
-    // 若 model 子串优先会与计费侧(version 优先)错配
-    const requestedModelVersion = this.normalizeDoubaoModelVersion(options?.requestedModelVersion);
-    if (requestedModelVersion === '4.0') {
-      return DOUBAO_SEEDREAM_40_MODEL;
-    }
-    if (requestedModelVersion === '4.5') {
-      return DOUBAO_SEEDREAM_45_MODEL;
-    }
-    if (requestedModelVersion === '5.0-pro') {
-      return DOUBAO_SEEDREAM_50_PRO_MODEL;
-    }
-    if (requestedModelVersion === '5.0') {
-      return DOUBAO_SEEDREAM_50_MODEL;
-    }
-
-    const requestedModel = options?.requestedModel?.trim().toLowerCase() || '';
-    if (requestedModel.includes('seedream-4-0') || requestedModel.includes('seedream-4.0')) {
-      return DOUBAO_SEEDREAM_40_MODEL;
-    }
-    if (requestedModel.includes('seedream-4-5') || requestedModel.includes('seedream-4.5')) {
-      return DOUBAO_SEEDREAM_45_MODEL;
-    }
-    // pro 是 seedream-5-0 的超集字符串，必须先判定
-    if (requestedModel.includes('seedream-5-0-pro') || requestedModel.includes('seedream-5.0-pro')) {
-      return DOUBAO_SEEDREAM_50_PRO_MODEL;
-    }
-    return DOUBAO_SEEDREAM_50_MODEL;
-  }
-
-  private async resolveProviderConfig(options?: {
+  // 请求里的 model / modelVersion 不再参与选型：旧版本（4.0/4.5/5.0/5.0-lite）已被方舟下线，
+  // 一律走 SEEDREAM_IMAGE_MODEL（见 ../seedream-model.ts）。watcha 通道只提供已下线的 5.0-lite，随之停用。
+  // 保留 options 形参以兼容现有调用方。
+  private async resolveProviderConfig(_options?: {
     requestedModel?: string;
     requestedModelVersion?: string;
   }): Promise<Seedream5ProviderConfig> {
-    const provider = await this.getConfiguredProvider();
-
     if (!this.newApiKey) {
       throw new Error('Seedream5: NEW_API_KEY is not configured');
-    }
-
-    const doubaoModel = this.resolveDoubaoModel({
-      requestedModel: options?.requestedModel,
-      requestedModelVersion: options?.requestedModelVersion,
-    });
-
-    // watcha 只提供默认 5.0(lite)；显式选择 4.x/5.0-pro 时自动改走 doubao(Ark)，
-    // 两者共用同一 new-api 网关 key，仅模型名不同，网关按模型名路由渠道
-    if (provider === 'watcha' && doubaoModel === DOUBAO_SEEDREAM_50_MODEL) {
-      return {
-        provider: 'watcha',
-        endpoint: this.newApiBaseUrl,
-        apiKey: this.newApiKey,
-        model: this.watchaModel,
-        generationPath: '/v1/images/generations',
-      };
     }
 
     return {
       provider: 'doubao',
       endpoint: this.newApiBaseUrl,
       apiKey: this.newApiKey,
-      model: doubaoModel,
+      model: SEEDREAM_IMAGE_MODEL,
       generationPath: '/v1/images/generations',
     };
   }
@@ -244,14 +142,8 @@ export class Seedream5Service {
       requestedModel: params.model,
       requestedModelVersion: params.modelVersion,
     });
-    let normalizedSize = this.normalizeSizeForProvider(
-      providerConfig.provider,
-      this.normalizeSize(params.size),
-    );
-    if (
-      providerConfig.model === DOUBAO_SEEDREAM_50_PRO_MODEL &&
-      (normalizedSize === '3K' || normalizedSize === '4K')
-    ) {
+    let normalizedSize = this.normalizeSize(params.size);
+    if (normalizedSize === '3K' || normalizedSize === '4K') {
       this.logger.warn(`Seedream 5.0 Pro only supports 1K/2K, "${normalizedSize}" fallback to 2K`);
       normalizedSize = '2K';
     }

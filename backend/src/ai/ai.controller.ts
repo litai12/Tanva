@@ -127,6 +127,7 @@ import {
   buildBusinessTextSafetyPrompt,
   parseBusinessTextSafetyVerdict,
 } from './business-text-safety.contract';
+import { SEEDREAM_IMAGE_MODEL } from './seedream-model';
 
 type GenerateImageUrlResult = {
   imageUrl: string;
@@ -208,7 +209,7 @@ export class AiController {
     'deepseek-v4-pro': 'deepseek-v4.1-flash',
     runninghub: 'runninghub-su-effect',
     nano2: 'gemini-3.1-flash-image-preview',
-    seedream5: 'doubao-seedream-5-0-260128',
+    seedream5: SEEDREAM_IMAGE_MODEL,
   };
   private readonly providerDefaultTextModels: Record<string, string> = {
     gemini: 'deepseek-v4.1-flash',
@@ -997,12 +998,9 @@ export class AiController {
       return 'midjourney-imagine';
     }
 
-    if (normalizedModel?.includes('seedream-5-0-pro') || normalizedModel?.includes('seedream-5.0-pro')) {
-      return 'doubao-seedream-5-0-pro-260628';
-    }
-
+    // 旧 Seedream 版本已被方舟下线，执行与计费统一走在役模型（见 ./seedream-model.ts）
     if (provider === 'seedream5' || normalizedModel?.includes('seedream')) {
-      return 'doubao-seedream-5-0-260128';
+      return SEEDREAM_IMAGE_MODEL;
     }
 
     if (normalizedModel?.includes('gemini-3.1') || isNanoBanana21Model(normalizedModel)) {
