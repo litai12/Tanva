@@ -420,6 +420,7 @@ func StartTanvaConsumptionWorker() {
 					common.SysLog("tanva consumption recovery failed: " + err.Error())
 				}
 				ReconcileTapCanvasReceipts(time.Now().Unix(), nil)
+				ExpireUnadmittedTapCanvasAssetPlans(time.Now().Unix(), nil)
 				for i := 0; i < 20; i++ {
 					o, err := model.LeaseTanvaOutbox(time.Now().Unix())
 					if err != nil || o == nil {

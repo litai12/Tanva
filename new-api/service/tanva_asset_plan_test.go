@@ -35,6 +35,9 @@ type assetPlanUpstream struct {
 	calls   []assetPlanCall
 	submit   func(w http.ResponseWriter, r *http.Request, call assetPlanCall)
 	receipts map[string]string // job id -> receipt JSON; pending when absent
+	// admissions answers GET /v1/asset-plan-admissions by idempotency key;
+	// a key without an entry is not admitted within a 30-minute window.
+	admissions map[string]string
 }
 
 func (u *assetPlanUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +54,16 @@ func (u *assetPlanUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && (r.URL.Path == "/v1/asset-plans" || strings.HasSuffix(r.URL.Path, "/retry")):
 		submit(w, r, call)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/asset-plan-admissions":
+		key := r.URL.Query().Get("idempotencyKey")
+		u.mu.Lock()
+		answer, ok := u.admissions[key]
+		u.mu.Unlock()
+		if !ok {
+			answer = fmt.Sprintf(`{"ret":0,"message":"","data":{"idempotencyKey":%q,"sourceJobId":null,"admitted":false,"jobId":null,"admissionWindowSeconds":1800}}`, key)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, answer)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/receipt"):
 		u.mu.Lock()
 		receipt, ok := u.receipts[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/asset-plans/"), "/receipt")]
@@ -109,7 +122,7 @@ func acceptJob(jobID string) func(http.ResponseWriter, *http.Request, assetPlanC
 func assetPlanFixture(t *testing.T) (*httptest.Server, *model.Channel, *assetPlanUpstream) {
 	t.Helper()
 	t.Setenv("TANVA_CONSUMPTION_SECRET", assetPlanSecret)
-	upstream := &assetPlanUpstream{receipts: map[string]string{}}
+	upstream := &assetPlanUpstream{receipts: map[string]string{}, admissions: map[string]string{}}
 	_, channel := tanvaRelayFixture(t, upstream)
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"tapcanvas-asset-plan":0.5}`))
 	channel.Models = service.TapCanvasAssetPlanModel
@@ -510,4 +523,99 @@ func TestTanvaAssetPlanOrdersWithoutMirrorAreListed(t *testing.T) {
 	require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), tasks[0].Status)
 	require.Equal(t, 500000, tasks[0].Quota)
 	require.Len(t, assetPlanLogs(t), 1)
+}
+
+func (u *assetPlanUpstream) setAdmission(key, answer string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.admissions[key] = answer
+}
+
+func (u *assetPlanUpstream) admissionLookups() int {
+	n := 0
+	for _, call := range u.snapshot() {
+		if call.Path == "/v1/asset-plan-admissions" {
+			n++
+		}
+	}
+	return n
+}
+
+func failSubmit(w http.ResponseWriter, r *http.Request, call assetPlanCall) { w.WriteHeader(http.StatusInternalServerError) }
+
+// An uncertain submit TapCanvas never admitted is refunded once its admission
+// window has passed since the last forward, and is then never forwarded again.
+func TestTanvaAssetPlanUnadmittedOrderExpiresAndRefunds(t *testing.T) {
+	gateway, _, upstream := assetPlanFixture(t)
+	upstream.setSubmit(failSubmit)
+	status, _ := assetPlanCreate(t, gateway.URL, "plan:lost", "idem-lost")
+	require.Equal(t, http.StatusBadGateway, status)
+	o, err := model.GetTanvaConsumption(720, 720, "plan:lost")
+	require.NoError(t, err)
+	require.Equal(t, "idem-lost", o.IdempotencyKey)
+	require.Positive(t, o.LastDispatchAt)
+	require.Equal(t, 10000000-250000, userQuota(t, 720))
+
+	// Inside the window nothing is looked up or refunded.
+	service.ExpireUnadmittedTapCanvasAssetPlans(o.LastDispatchAt+20*60, nil)
+	require.Zero(t, upstream.admissionLookups())
+	o, _ = model.GetTanvaConsumption(720, 720, "plan:lost")
+	require.Equal(t, "reconciliation_required", o.Status)
+
+	service.ExpireUnadmittedTapCanvasAssetPlans(o.LastDispatchAt+36*60, nil)
+	require.Equal(t, 1, upstream.admissionLookups())
+	o, _ = model.GetTanvaConsumption(720, 720, "plan:lost")
+	require.Equal(t, "rejected", o.Status)
+	require.Equal(t, model.TanvaNotAdmittedCode, o.ErrorCode)
+	require.Equal(t, "0", o.Receipt().CostCny)
+	require.Equal(t, 10000000, userQuota(t, 720), "the reservation is refunded")
+
+	submits := len(upstream.snapshot()) - upstream.admissionLookups()
+	upstream.setSubmit(acceptJob("asset_plan_too_late"))
+	status, body := assetPlanCreate(t, gateway.URL, "plan:lost", "idem-lost")
+	require.Equal(t, http.StatusConflict, status)
+	require.Contains(t, body, model.TanvaNotAdmittedCode)
+	require.Equal(t, submits, len(upstream.snapshot())-upstream.admissionLookups(), "a refunded order is never re-sent")
+}
+
+// A lost response whose submit TapCanvas did admit is bound to that job and
+// keeps its reservation for the receipt, exactly like an observed acceptance.
+func TestTanvaAssetPlanAdmittedLookupBindsTheJob(t *testing.T) {
+	gateway, _, upstream := assetPlanFixture(t)
+	upstream.setSubmit(failSubmit)
+	status, _ := assetPlanCreate(t, gateway.URL, "plan:found", "idem-found")
+	require.Equal(t, http.StatusBadGateway, status)
+	upstream.setAdmission("idem-found", `{"ret":0,"message":"","data":{"idempotencyKey":"idem-found","sourceJobId":null,"admitted":true,"jobId":"asset_plan_found","admissionWindowSeconds":1800}}`)
+	o, _ := model.GetTanvaConsumption(720, 720, "plan:found")
+	service.ExpireUnadmittedTapCanvasAssetPlans(o.LastDispatchAt+36*60, nil)
+	o, _ = model.GetTanvaConsumption(720, 720, "plan:found")
+	require.Equal(t, "asset_plan_found", o.TapCanvasJobID)
+	require.Equal(t, model.TanvaUpstreamReceiptPending, o.ErrorCode)
+	require.Equal(t, 10000000-250000, userQuota(t, 720))
+}
+
+// Unknown answers, a longer reported window and a resend after the lookup all
+// keep the reservation.
+func TestTanvaAssetPlanAdmissionLookupNeverGuessesARefund(t *testing.T) {
+	gateway, _, upstream := assetPlanFixture(t)
+	upstream.setSubmit(failSubmit)
+	status, _ := assetPlanCreate(t, gateway.URL, "plan:unsure", "idem-unsure")
+	require.Equal(t, http.StatusBadGateway, status)
+	o, _ := model.GetTanvaConsumption(720, 720, "plan:unsure")
+	sent := o.LastDispatchAt
+
+	upstream.setAdmission("idem-unsure", `{"ret":0,"message":"","data":{"idempotencyKey":"idem-unsure"}}`)
+	service.ExpireUnadmittedTapCanvasAssetPlans(sent+36*60, nil)
+	o, _ = model.GetTanvaConsumption(720, 720, "plan:unsure")
+	require.Equal(t, "reconciliation_required", o.Status, "an incomplete answer only defers")
+
+	upstream.setAdmission("idem-unsure", `{"ret":0,"message":"","data":{"idempotencyKey":"idem-unsure","admitted":false,"jobId":null,"admissionWindowSeconds":3600}}`)
+	service.ExpireUnadmittedTapCanvasAssetPlans(sent+60*60, nil)
+	o, _ = model.GetTanvaConsumption(720, 720, "plan:unsure")
+	require.Equal(t, "reconciliation_required", o.Status, "the window TapCanvas reports is honoured")
+
+	require.Error(t, model.ExpireUnadmittedTanvaAssetPlan(o.ID, sent-1), "a lookup that predates the last forward cannot refund")
+	o, _ = model.GetTanvaConsumption(720, 720, "plan:unsure")
+	require.Equal(t, "reconciliation_required", o.Status)
+	require.Equal(t, 10000000-250000, userQuota(t, 720))
 }

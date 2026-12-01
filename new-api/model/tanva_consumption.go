@@ -46,6 +46,12 @@ type TanvaConsumption struct {
 	// TapCanvasJobID is the upstream asset-plan job an order paid for; it
 	// scopes the job's read/cancel routes to the order owner.
 	TapCanvasJobID string `gorm:"type:varchar(128);index"`
+	// IdempotencyKey and SourceJobID name the TapCanvas asset-plan admission an
+	// order asked for, and LastDispatchAt is when it was last forwarded, so an
+	// order whose submit outcome was never observed can be looked up upstream.
+	IdempotencyKey string `gorm:"type:varchar(200);not null;default:''"`
+	SourceJobID    string `gorm:"type:varchar(128);not null;default:''"`
+	LastDispatchAt int64  `gorm:"not null;default:0"`
 }
 
 type TanvaConsumptionOutbox struct {
@@ -316,6 +322,56 @@ func DispatchTanvaConsumption(id int64, channelID int) error {
 	}
 	return nil
 }
+
+// DispatchTanvaAssetPlan is DispatchTanvaConsumption for an asset plan: it also
+// records which admission the forward asks for and when it was sent.
+func DispatchTanvaAssetPlan(id int64, channelID int, idempotencyKey, sourceJobID string) error {
+	now := common.GetTimestamp()
+	q := DB.Model(&TanvaConsumption{}).Where("id = ? AND phase = ? AND status = ?", id, "reserved", "pending").Updates(map[string]interface{}{
+		"phase": "dispatching", "channel_id": channelID, "lease_until": now + 180,
+		"idempotency_key": idempotencyKey, "source_job_id": sourceJobID, "last_dispatch_at": now})
+	if q.Error != nil {
+		return q.Error
+	}
+	if q.RowsAffected != 1 {
+		return errors.New("tanva_supplier_dispatch_already_started")
+	}
+	return nil
+}
+
+// RedispatchTanvaAssetPlan records a resend of a dispatched asset-plan order
+// before it is forwarded. It fails once the order is no longer live (for
+// example refunded as not admitted), so a refunded order is never re-sent.
+// Orders dispatched before these columns existed get their key on first resend.
+func RedispatchTanvaAssetPlan(id int64, idempotencyKey, sourceJobID string) error {
+	q := DB.Model(&TanvaConsumption{}).
+		Where("id = ? AND phase = ? AND status IN ? AND COALESCE(idempotency_key, '') IN ?", id, "dispatching", []string{"pending", "reconciliation_required"}, []string{"", idempotencyKey}).
+		Updates(map[string]interface{}{"idempotency_key": idempotencyKey, "source_job_id": sourceJobID, "last_dispatch_at": common.GetTimestamp()})
+	if q.Error != nil {
+		return q.Error
+	}
+	if q.RowsAffected != 1 {
+		return errors.New("tanva_order_not_live")
+	}
+	return nil
+}
+
+// ListTanvaAssetPlansAwaitingAdmission returns unbound asset-plan orders whose
+// submit outcome was never observed, last forwarded at or before dispatchedBy,
+// and due for an admission lookup (LeaseUntil doubles as the next check time).
+func ListTanvaAssetPlansAwaitingAdmission(modelName string, dispatchedBy, now int64, limit int) ([]TanvaConsumption, error) {
+	var rows []TanvaConsumption
+	err := DB.Where("model = ? AND status = ? AND phase = ? AND COALESCE(tap_canvas_job_id, '') = '' AND COALESCE(error_code, '') <> ? AND COALESCE(idempotency_key, '') <> '' AND last_dispatch_at > 0 AND last_dispatch_at <= ? AND lease_until <= ?",
+		modelName, "reconciliation_required", "dispatching", TanvaUpstreamReceiptPending, dispatchedBy, now).Order("lease_until").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// DeferTanvaAssetPlanAdmission schedules the next admission lookup of an order.
+func DeferTanvaAssetPlanAdmission(id int64, next int64) error {
+	return DB.Model(&TanvaConsumption{}).Where("id = ? AND status = ? AND phase = ? AND COALESCE(tap_canvas_job_id, '') = ''", id, "reconciliation_required", "dispatching").
+		Update("lease_until", next).Error
+}
+
 func HeartbeatTanvaConsumption(id int64) {
 	DB.Model(&TanvaConsumption{}).Where("id = ? AND phase IN ?", id, []string{"accepted", "reserved", "dispatching"}).Update("lease_until", common.GetTimestamp()+180)
 }
@@ -487,6 +543,27 @@ func awaitTanvaUpstreamReceipt(id int64, jobID, usageJSON string, now int64) err
 // upstream's definitive non-acceptance (e.g. TapCanvas 402), and never once
 // an upstream job is bound to the order.
 func RejectTanvaDispatchedConsumption(id int64, code string) error {
+	return rejectTanvaDispatchedConsumption(id, code, nil)
+}
+
+// TanvaNotAdmittedCode marks an asset-plan order refunded because TapCanvas
+// confirmed, after its admission window, that no submit of it was admitted.
+const TanvaNotAdmittedCode = "tapcanvas_not_admitted"
+
+// ExpireUnadmittedTanvaAssetPlan refunds an unbound asset-plan order whose
+// admission TapCanvas has ruled out. lastDispatchAt is the forward the lookup
+// covered: a resend since then (a newer LastDispatchAt) may still be admitted,
+// so the order is left alone.
+func ExpireUnadmittedTanvaAssetPlan(id int64, lastDispatchAt int64) error {
+	return rejectTanvaDispatchedConsumption(id, TanvaNotAdmittedCode, func(o *TanvaConsumption) error {
+		if o.Status != "reconciliation_required" || o.LastDispatchAt != lastDispatchAt {
+			return errors.New("tanva_order_redispatched")
+		}
+		return nil
+	})
+}
+
+func rejectTanvaDispatchedConsumption(id int64, code string, guard func(*TanvaConsumption) error) error {
 	var result *TanvaConsumption
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		o, err := tanvaLockTx(tx, id)
@@ -499,6 +576,11 @@ func RejectTanvaDispatchedConsumption(id int64, code string) error {
 		}
 		if o.Phase != "dispatching" || (o.Status != "pending" && o.Status != "reconciliation_required") || o.TapCanvasJobID != "" || o.ErrorCode == TanvaUpstreamReceiptPending {
 			return errors.New("tanva_order_not_rejectable")
+		}
+		if guard != nil {
+			if err := guard(o); err != nil {
+				return err
+			}
 		}
 		if o.PreQuota > 0 {
 			if err := tanvaFundingDeltaTx(tx, o, -o.PreQuota); err != nil {

@@ -127,7 +127,7 @@ func relayTanvaAssetPlanSubmit(c *gin.Context, sourceJobID string) {
 		upstreamPath += "/" + url.PathEscape(sourceJobID) + "/retry"
 	}
 	if !fresh {
-		replayTanvaAssetPlan(c, order, upstreamPath, request, sourceJobID == "")
+		replayTanvaAssetPlan(c, order, upstreamPath, request, sourceJobID)
 		return
 	}
 	defer func() {
@@ -209,7 +209,7 @@ func relayTanvaAssetPlanSubmit(c *gin.Context, sourceJobID string) {
 	}
 	// Dispatch precedes the supplier call: a crash after it can never refund
 	// a job TapCanvas may already be charging for.
-	if err := model.DispatchTanvaConsumption(order.ID, channel.Id); err != nil {
+	if err := model.DispatchTanvaAssetPlan(order.ID, channel.Id, request.IdempotencyKey, sourceJobID); err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "tanva_order_dispatch_failed"})
 		return
 	}
@@ -219,7 +219,7 @@ func relayTanvaAssetPlanSubmit(c *gin.Context, sourceJobID string) {
 
 // A resend of the same signed order re-forwards with the same Idempotency-Key;
 // TapCanvas returns the original job, which must match the parked one.
-func replayTanvaAssetPlan(c *gin.Context, order *model.TanvaConsumption, upstreamPath string, request tanvaAssetPlanSubmitRequest, create bool) {
+func replayTanvaAssetPlan(c *gin.Context, order *model.TanvaConsumption, upstreamPath string, request tanvaAssetPlanSubmitRequest, sourceJobID string) {
 	switch {
 	case order.Status == "rejected":
 		c.JSON(http.StatusConflict, gin.H{"error": "tanva_order_rejected", "errorCode": order.ErrorCode})
@@ -240,16 +240,36 @@ func replayTanvaAssetPlan(c *gin.Context, order *model.TanvaConsumption, upstrea
 			return
 		}
 	}
+	if order.TapCanvasJobID == "" && !recordTanvaAssetPlanResend(c, order, request.IdempotencyKey, sourceJobID) {
+		return
+	}
 	channel, err := model.GetChannelById(order.ChannelID, true)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "tanva_no_available_channel"})
 		return
 	}
 	var forwardBody []byte
-	if create {
+	if sourceJobID == "" {
 		forwardBody = []byte(request.Request)
 	}
 	forwardTanvaAssetPlan(c, order, channel, upstreamPath, request.IdempotencyKey, forwardBody)
+}
+
+// recordTanvaAssetPlanResend stamps an unbound order's resend before it is
+// forwarded. The admission sweeper only refunds an order whose last forward is
+// past TapCanvas's admission window, and this stamp fails once it has, so a
+// refunded order is answered as rejected instead of being sent again.
+func recordTanvaAssetPlanResend(c *gin.Context, order *model.TanvaConsumption, idempotencyKey, sourceJobID string) bool {
+	if err := model.RedispatchTanvaAssetPlan(order.ID, idempotencyKey, sourceJobID); err == nil {
+		return true
+	}
+	current, err := model.GetTanvaConsumption(order.UserID, order.TokenID, order.OrderID)
+	if err == nil && current.Status == "rejected" {
+		c.JSON(http.StatusConflict, gin.H{"error": "tanva_order_rejected", "errorCode": current.ErrorCode})
+		return false
+	}
+	c.JSON(http.StatusConflict, gin.H{"error": "tanva_order_not_replayable"})
+	return false
 }
 
 func forwardTanvaAssetPlan(c *gin.Context, order *model.TanvaConsumption, channel *model.Channel, upstreamPath, idempotencyKey string, body []byte) {
