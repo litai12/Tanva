@@ -34,7 +34,7 @@ export type StepStatus = "pending" | "submitted" | "succeeded" | "failed";
 export type StepCount = { total: number; succeeded: number; running: number; failed: number };
 export type VideoJob = {
   jobId: string;
-  mode: "film" | "remake" | "single";
+  mode: "film" | "remake" | "single" | "edit";
   status: string;
   stage: "planning" | "waiting_credits" | "producing" | "composing" | "succeeded" | "failed" | "cancelled";
   error: string | null;

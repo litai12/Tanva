@@ -7,7 +7,7 @@ import type { CreateAgentRunDto } from '../agent/dto/agent-run.dto';
 import { VideoProductionService, VIDEO_PRODUCTION_TASK_TYPE } from '../video-production/video-production.service';
 import {
   buildMobileManifest, collectUserUrls, composeUpstreamPrompt, MAX_MESSAGE_CHARS, MAX_RUNNING_JOBS,
-  detailAnchorPrompt, detailSectionPrompt, MOBILE_TOOL_DETAIL, previousProductReferences, MOBILE_TOOL_FILM, MOBILE_TOOL_IMAGE, MOBILE_TOOL_REMAKE, parseAttachments, titleFrom, toDetailRequest, toImageRequest, toProductionRequest,
+  detailAnchorPrompt, detailSectionPrompt, MOBILE_TOOL_DETAIL, previousProductReferences, MOBILE_TOOL_EDIT, MOBILE_TOOL_FILM, MOBILE_TOOL_IMAGE, MOBILE_TOOL_REMAKE, parseAttachments, titleFrom, toDetailRequest, toImageRequest, toProductionRequest,
   type JobBrief, type MobileAttachment,
 } from './mobile-chat.protocol';
 import { TextPump, TurnGate } from './mobile-chat.stream';
@@ -194,9 +194,9 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
         if (type === 'host_tool') {
           const name = String(payload.data?.name || '');
           const args = (payload.data?.arguments as Record<string, unknown>) || {};
-          if (name !== MOBILE_TOOL_FILM && name !== MOBILE_TOOL_REMAKE && name !== MOBILE_TOOL_IMAGE && name !== MOBILE_TOOL_DETAIL) return;
+          if (name !== MOBILE_TOOL_FILM && name !== MOBILE_TOOL_REMAKE && name !== MOBILE_TOOL_EDIT && name !== MOBILE_TOOL_IMAGE && name !== MOBILE_TOOL_DETAIL) return;
           jobCount += 1;
-          sink('status', { text: name === MOBILE_TOOL_REMAKE ? '正在提交一键复刻…' : name === MOBILE_TOOL_IMAGE ? '正在提交生图…' : name === MOBILE_TOOL_DETAIL ? '正在提交详情页…' : '正在提交一键成片…' });
+          sink('status', { text: name === MOBILE_TOOL_EDIT ? '正在提交视频编辑…' : name === MOBILE_TOOL_REMAKE ? '正在提交一键复刻…' : name === MOBILE_TOOL_IMAGE ? '正在提交生图…' : name === MOBILE_TOOL_DETAIL ? '正在提交详情页…' : '正在提交一键成片…' });
           toolRuns.push(name === MOBILE_TOOL_DETAIL
             ? this.executeDetailTool(userId, conversationId, args, userUrls, turn, `${assistantMessage.id}-${jobCount}`, sink, previousProductReferences(history))
             : name === MOBILE_TOOL_IMAGE
@@ -447,10 +447,10 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
       // 个人钱包（第一期不接团队钱包）；报价、预扣、结算、退款都在 video-productions 内闭环。
       const job = await this.productions.create(userId, request, undefined);
       message = await this.prisma.mobileMessage.create({ data: { conversationId, userId, role: 'assistant', kind: 'job',
-        content: name === MOBILE_TOOL_REMAKE ? '一键复刻' : '一键成片', jobId: job.jobId } });
+        content: productionLabel(name), jobId: job.jobId } });
     } catch (error) {
       message = await this.prisma.mobileMessage.create({ data: { conversationId, userId, role: 'assistant', kind: 'error',
-        content: `${name === MOBILE_TOOL_REMAKE ? '一键复刻' : '一键成片'}未提交：${errText(error)}` } });
+        content: `${productionLabel(name)}未提交：${errText(error)}` } });
     }
     sink('message', { message: messageView(message) });
   }
@@ -463,4 +463,8 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
       return { jobId: row.id, mode: meta.input?.kind || 'film', stage: meta.stage || row.status, finalVideoUrl: meta.finalVideoUrl ?? null, error: row.error };
     });
   }
+}
+
+function productionLabel(tool: string): string {
+  return tool === MOBILE_TOOL_EDIT ? '视频编辑' : tool === MOBILE_TOOL_REMAKE ? '一键复刻' : '一键成片';
 }

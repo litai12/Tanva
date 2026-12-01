@@ -41,11 +41,14 @@ export interface GraphClip {
   title: string;
   prompt: string;
   seedanceModel: SeedanceModel;
-  mode: 'first_frame' | 'reference_images';
+  /** video_editing：在用户原视频上按提示词改（Seedance 2.5 edit），输出跟随原片时长。 */
+  mode: 'first_frame' | 'reference_images' | 'video_editing';
   durationSeconds: number;
   resolution: string;
   aspectRatio: string;
   firstFrame?: string;
+  /** video_editing 的原视频 key（input:video）。 */
+  sourceVideo?: string;
   references: string[];
   /** 提示词中的 @提及 → 参考图 key（运行时按 references 顺序改写为 @图N）。 */
   mentions: Array<{ token: string; key: string; label: string }>;

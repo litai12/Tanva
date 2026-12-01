@@ -93,7 +93,7 @@ export default function JobProcess({ job, running, onRetryClip, acting }: {
 
       {expanded && (
         <div className="tanva-fade-in mt-3">
-          <Node state={planState} running={running} title={job.mode === 'remake' ? '拆解原片 · 规划分镜' : '理解故事 · 规划分镜'}
+          <Node state={planState} running={running} title={job.mode === 'edit' ? '读取原视频' : job.mode === 'remake' ? '拆解原片 · 规划分镜' : '理解故事 · 规划分镜'}
             meta={planned ? `${clips.length} 个分镜 · ${job.totalSeconds ?? '?'} 秒` : summary?.total ? `步骤 ${summary.succeeded ?? 0}/${summary.total}` : undefined}>
             {!planned && running && (
               <div className="text-xs text-white/45">{planRunning ? `正在：${planRunning}` : 'TapCanvas 正在规划人物、场景与镜头，通常需要 1–3 分钟'}</div>

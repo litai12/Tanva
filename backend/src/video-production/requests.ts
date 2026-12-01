@@ -132,8 +132,9 @@ export function rewriteMentionTokens(text: string, replacement: Map<string, stri
  * 参考图顺序：被 @提及 的图按提及顺序在前，其余按规划顺序；按 URL 去重、截到模型上限。
  * 提示词中的 @提及 改写为 @图N，并附映射脚注（文案与画布一致）。
  */
-export function buildVideoCall(clip: Pick<GraphClip, 'prompt' | 'seedanceModel' | 'mode' | 'durationSeconds' | 'resolution' | 'aspectRatio' | 'firstFrame' | 'references' | 'mentions'>,
+export function buildVideoCall(clip: Pick<GraphClip, 'prompt' | 'seedanceModel' | 'mode' | 'durationSeconds' | 'resolution' | 'aspectRatio' | 'firstFrame' | 'references' | 'mentions' | 'sourceVideo'>,
   urlOf: (key: string) => string | undefined, meta: { idempotencyKey: string; clientNodeId: string }): Record<string, any> {
+  if (clip.mode === 'video_editing') return buildVideoEditCall(clip, urlOf, meta);
   let prompt = clip.prompt.trim();
   let referenceImages: string[] = [];
   if (clip.mode === 'first_frame') {
@@ -174,6 +175,24 @@ export function buildVideoCall(clip: Pick<GraphClip, 'prompt' | 'seedanceModel' 
     resolution: clip.resolution,
     videoMode: clip.mode, generateAudio: true, seedanceModel: clip.seedanceModel, seed2InputTier: 'gt32k_le128k',
     ...(clip.seedanceModel === 'seedance-2.5' && clip.mode === 'reference_images' && referenceImages.length ? { omniReferenceTaskType: 'reference' } : {}),
+    channelTier: 'default', clientNodeId: meta.clientNodeId, clientRunId: meta.idempotencyKey, runSource: 'video-production',
+    idempotencyKey: meta.idempotencyKey,
+  };
+}
+
+/**
+ * 在原视频上编辑（12-01：用户说「视频里加一只猫，其他不变」被当成复刻整条重拍）。
+ * 与画布 Seedance 2.5「视频编辑」节点同一请求：1 条参考视频、ratio=adaptive、duration=-1（输出跟随原片），不带参考图。
+ */
+function buildVideoEditCall(clip: Pick<GraphClip, 'prompt' | 'seedanceModel' | 'resolution' | 'sourceVideo'>,
+  urlOf: (key: string) => string | undefined, meta: { idempotencyKey: string; clientNodeId: string }): Record<string, any> {
+  if (clip.seedanceModel !== 'seedance-2.5') throw new Error('视频编辑仅支持 Seedance 2.5');
+  const video = clip.sourceVideo ? urlOf(clip.sourceVideo) : undefined;
+  if (!video) throw new Error('原视频尚未就绪');
+  return {
+    provider: 'doubao', prompt: clip.prompt.trim(), referenceVideos: [video],
+    duration: -1, aspectRatio: 'adaptive', resolution: clip.resolution,
+    videoMode: 'video_editing', omniReferenceTaskType: 'edit', generateAudio: true, seedanceModel: 'seedance-2.5', seed2InputTier: 'gt32k_le128k',
     channelTier: 'default', clientNodeId: meta.clientNodeId, clientRunId: meta.idempotencyKey, runSource: 'video-production',
     idempotencyKey: meta.idempotencyKey,
   };

@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { buildCapabilityManifestSummary, MOBILE_HOST_NAME } from '../agent/xiaot-host-context';
 import {
-  buildMobileManifest, collectUserUrls, composeUpstreamPrompt, MOBILE_TOOL_FILM, MOBILE_TOOL_IMAGE, MOBILE_TOOL_REMAKE, MOBILE_TOOL_DETAIL, toImageRequest, toDetailRequest, detailSectionPrompt, detailAnchorPrompt, previousProductReferences,
+  buildMobileManifest, collectUserUrls, composeUpstreamPrompt, MOBILE_TOOL_FILM, MOBILE_TOOL_IMAGE, MOBILE_TOOL_REMAKE, MOBILE_TOOL_EDIT, MOBILE_TOOL_DETAIL, toImageRequest, toDetailRequest, detailSectionPrompt, detailAnchorPrompt, previousProductReferences,
   parseAttachments, titleFrom, toProductionRequest,
 } from './mobile-chat.protocol';
 import { MobileChatService } from './mobile-chat.service';
@@ -19,10 +19,10 @@ const throwsMsg = (fn: () => unknown, re: RegExp) => assert.throws(fn, (e: any) 
   const manifest = buildMobileManifest();
   assert.equal(manifest.host, MOBILE_HOST_NAME);
   assert.ok(manifest.patchOps.length >= 1 && manifest.nodeSpecs.length >= 1, 'TapCanvas schema requires both');
-  assert.deepEqual(manifest.hostTools.map(t => t.name), [MOBILE_TOOL_FILM, MOBILE_TOOL_REMAKE, MOBILE_TOOL_IMAGE, MOBILE_TOOL_DETAIL]);
+  assert.deepEqual(manifest.hostTools.map(t => t.name), [MOBILE_TOOL_FILM, MOBILE_TOOL_EDIT, MOBILE_TOOL_REMAKE, MOBILE_TOOL_IMAGE, MOBILE_TOOL_DETAIL]);
   assert.equal((manifest as any).generationMode, undefined, 'default host mode: TapCanvas never generates media itself');
   const summary = buildCapabilityManifestSummary(manifest) as any;
-  assert.deepEqual(summary.hostTools.map((t: any) => t.name), [MOBILE_TOOL_FILM, MOBILE_TOOL_REMAKE, MOBILE_TOOL_IMAGE, MOBILE_TOOL_DETAIL]);
+  assert.deepEqual(summary.hostTools.map((t: any) => t.name), [MOBILE_TOOL_FILM, MOBILE_TOOL_EDIT, MOBILE_TOOL_REMAKE, MOBILE_TOOL_IMAGE, MOBILE_TOOL_DETAIL]);
   assert.deepEqual(summary.notes, manifest.notes, 'mobile keeps its own notes');
   assert.ok(!JSON.stringify(summary.notes).includes('query_canvas'), 'no canvas query guidance on mobile');
   const detailParams = summary.hostTools.find((t: any) => t.name === MOBILE_TOOL_DETAIL).parameters;
@@ -75,6 +75,13 @@ const throwsMsg = (fn: () => unknown, re: RegExp) => assert.throws(fn, (e: any) 
   const turnUrls = collectUserUrls([{ content: '复刻这个视频，用图中车替换', attachments: turn }]);
   const auto = toProductionRequest(MOBILE_TOOL_REMAKE, { referenceVideoUrl: 'https://oss.example/src.mov', requirements: '换车' }, turnUrls, turn);
   assert.deepEqual(auto.referenceImageUrls, ['https://oss.example/car.jpeg']);
+  // 12-01：「视频内加入一只猫咪，其他不变」是在原视频上编辑，不是整条复刻重拍；本条附带的视频直接作为原视频。
+  const edit = toProductionRequest(MOBILE_TOOL_EDIT, { instruction: ' 画面右下角加入一只橘猫，其余不变 ' }, turnUrls, turn);
+  assert.equal(edit.mode, 'edit'); assert.equal(edit.prompt, '画面右下角加入一只橘猫，其余不变'); assert.equal(edit.referenceVideoUrl, auto.referenceVideoUrl);
+  assert.ok(!('referenceImageUrls' in edit), 'edit sends no images');
+  throwsMsg(() => toProductionRequest(MOBILE_TOOL_EDIT, {}, turnUrls, turn), /编辑指令/);
+  const editNote = buildMobileManifest().notes.find(n => n.includes(MOBILE_TOOL_EDIT) && n.includes(MOBILE_TOOL_REMAKE));
+  assert.ok(editNote && /其余不变/.test(editNote) && /做同款/.test(editNote), 'routing note separates editing from remaking');
   const noVideoArg = toProductionRequest(MOBILE_TOOL_REMAKE, {}, turnUrls, turn);
   assert.equal(noVideoArg.referenceVideoUrl, 'https://oss.example/src.mov', 'single video attachment used when the model omits it');
   // 线上 2026-11-20：模型把参考视频 .mp4 同时塞进 referenceImageUrls，导致上游 canvas-source 当图片解析卡死 30 分钟。

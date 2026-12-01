@@ -7,6 +7,7 @@ import { isVideoAssetUrl } from '../tapcanvas-plans/tapcanvas-plans.protocol';
 
 export const MOBILE_TOOL_FILM = 'tanva_make_video';
 export const MOBILE_TOOL_REMAKE = 'tanva_remake_video';
+export const MOBILE_TOOL_EDIT = 'tanva_edit_video';
 export const MOBILE_TOOL_IMAGE = 'tanva_generate_image';
 export const MAX_IMAGES_PER_CALL = 4;
 export const MOBILE_TOOL_DETAIL = 'tanva_detail_page';
@@ -45,8 +46,20 @@ export function buildMobileManifest() {
         },
       },
       {
+        name: MOBILE_TOOL_EDIT,
+        description: '编辑原视频：直接在用户上传的这条视频上改（加入/去掉/替换某个东西、换颜色、加特效等），没提到的人物、动作、镜头、场景和声音都保持原样，时长跟随原片。原视频需在 15 秒以内。',
+        parameters: {
+          type: 'object',
+          properties: {
+            referenceVideoUrl: { type: 'string', description: '要编辑的原视频 URL，只能用用户消息里出现过的地址' },
+            instruction: { type: 'string', description: '完整编辑指令：改什么、加在画面哪里、什么时候出现、怎么动、和原画面怎么互动，最后写明“除此之外画面、人物、动作、镜头和声音保持不变”' },
+          },
+          required: ['referenceVideoUrl', 'instruction'],
+        },
+      },
+      {
         name: MOBILE_TOOL_REMAKE,
-        description: '一键复刻：参考一条爆款视频的节奏、镜头和景别，原创人物/场景/台词，复刻出新的成片。',
+        description: '一键复刻（做同款）：参考一条爆款视频的节奏、镜头和景别，重新规划、原创人物/场景/台词，整条重拍出一条新片；原片画面不会保留。',
         parameters: {
           type: 'object',
           properties: {
@@ -102,10 +115,10 @@ export function buildMobileManifest() {
       },
     ],
     notes: [
-      `你是 Tanvas 移动端的创作助手，提供三项能力：一键成片（故事/文案 → 成片）、一键复刻（参考视频 → 复刻成片）和生成图片。用户要单张图片（海报、插画、头像、改图等）时调用 host_tool ${MOBILE_TOOL_IMAGE}；要详情页、多屏长图、一套多张内容不同的图时调用 host_tool ${MOBILE_TOOL_DETAIL}，按内容拆成多屏，不要用 ${MOBILE_TOOL_IMAGE} 的 count 代替（count 只出同一描述的多个版本）。画布编辑、文档制作等其它请求，礼貌说明移动端暂不支持。`,
+      `你是 Tanvas 移动端的创作助手，提供四项能力：一键成片（故事/文案 → 成片）、编辑原视频（在用户的视频上直接改）、一键复刻（参考视频 → 重拍一条同款）和生成图片。用户要单张图片（海报、插画、头像、改图等）时调用 host_tool ${MOBILE_TOOL_IMAGE}；要详情页、多屏长图、一套多张内容不同的图时调用 host_tool ${MOBILE_TOOL_DETAIL}，按内容拆成多屏，不要用 ${MOBILE_TOOL_IMAGE} 的 count 代替（count 只出同一描述的多个版本）。画布编辑、文档制作等其它请求，礼貌说明移动端暂不支持。`,
       `同一个详情页任务里所有屏画的是同一件商品：用户给了商品图，每屏都以它为准；没给图，宿主会先按 product 生成一张商品定妆图，再让每屏都参考它。同一会话里补充规格、改文案、重做详情页仍是同一件商品，宿主会自动沿用上一套详情页的商品参考图，不要另编一件；换成另一件商品时才填 productChanged=true。`,
       `用户给出故事、文案或题材并想要成片时，调用 host_tool ${MOBILE_TOOL_FILM}；信息足够就直接调用，不要反复追问。只有一句题材时自行扩写成完整故事后调用。`,
-      `用户提供参考视频（附件或视频直链）并要求复刻时，调用 host_tool ${MOBILE_TOOL_REMAKE}。抖音/小红书等分享链接暂不支持，请用户下载后上传视频文件。`,
+      `用户给了视频，并要在这条视频里加入/去掉/替换/修改某样东西、其余不变（如“视频里加一只猫”“把背景换成海边”“去掉字幕”），调用 host_tool ${MOBILE_TOOL_EDIT}；即使用户说了“复刻”，只要是要保留原片、只改一处，也是编辑。只有用户要参考这条视频的节奏和结构重新拍一条新片（做同款、换人换产品重拍、照着拍一条）才调用 host_tool ${MOBILE_TOOL_REMAKE}。拿不准时按编辑处理并在回复里说明，用户要整条重拍再改用复刻。抖音/小红书等分享链接暂不支持，请用户下载后上传视频文件。`,
       '工具参数中的 URL 只能取自用户消息中的【用户附件】或用户正文里的地址，禁止编造或改写。用户本条消息附带的图片会由宿主自动交给工具（复刻时作为替换主体/新角色/产品参考），你仍应在 requirements 里写清每张图的用途。',
       '调用工具后用一两句话告诉用户：任务已提交，进度会在下方卡片实时更新，积分按实际用量扣除，余额不足会暂停等待充值。不要输出 flow_patch，不要创建节点。',
       '【本会话成片任务】列出了已提交任务的最新状态，用户询问进度时据此回答；用户要求同类新片时可再次调用工具。',
@@ -206,11 +219,13 @@ export function toProductionRequest(name: string, args: Record<string, unknown>,
       ...(brief ? { requirements: brief } : {}),
     };
   }
+  if (name === MOBILE_TOOL_EDIT) {
+    const prompt = str(args.instruction ?? args.requirements ?? args.prompt, 5_000);
+    if (!prompt) throw new BadRequestException('视频编辑缺少编辑指令');
+    return { mode: 'edit', referenceVideoUrl: sourceVideo(args, userUrls, turn), prompt, resolution: '720P' };
+  }
   if (name === MOBILE_TOOL_REMAKE) {
-    const turnVideos = turn.filter(a => a.type === 'video');
-    const given = httpUrl(args.referenceVideoUrl);
-    const video = given && userUrls.has(given) ? given
-      : turnVideos.length === 1 ? turnVideos[0].url : allowed(args.referenceVideoUrl, userUrls, '参考视频');
+    const video = sourceVideo(args, userUrls, turn);
     const images = mergedImages(args, userUrls, turn, 12, new Set([video]));
     return {
       mode: 'remake', referenceVideoUrl: video, resolution: '720P',
@@ -220,6 +235,14 @@ export function toProductionRequest(name: string, args: Record<string, unknown>,
     };
   }
   throw new BadRequestException(`未知的宿主工具：${name}`);
+}
+
+/** 模型给的视频地址须是用户给过的；没给或给错时，本条消息恰好附了一条视频就用它。 */
+function sourceVideo(args: Record<string, unknown>, userUrls: Set<string>, turn: MobileAttachment[]): string {
+  const turnVideos = turn.filter(a => a.type === 'video');
+  const given = httpUrl(args.referenceVideoUrl);
+  return given && userUrls.has(given) ? given
+    : turnVideos.length === 1 ? turnVideos[0].url : allowed(args.referenceVideoUrl, userUrls, '参考视频');
 }
 
 export type DetailRequest = {
@@ -309,7 +332,7 @@ export function composeUpstreamPrompt(text: string, attachments: MobileAttachmen
   }
   if (jobs.length) {
     parts.push(['【本会话成片任务】', ...jobs.slice(-5).map(j =>
-      `- ${j.mode === 'remake' ? '一键复刻' : '一键成片'} ${j.jobId}：${STAGE_TEXT[j.stage] || j.stage}` +
+      `- ${j.mode === 'edit' ? '视频编辑' : j.mode === 'remake' ? '一键复刻' : '一键成片'} ${j.jobId}：${STAGE_TEXT[j.stage] || j.stage}` +
       (j.finalVideoUrl ? `，成片 ${j.finalVideoUrl}` : '') + (j.error ? `，原因：${j.error.slice(0, 120)}` : ''))].join('\n'));
   }
   return parts.join('\n\n');

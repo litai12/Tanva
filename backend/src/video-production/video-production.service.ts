@@ -46,7 +46,9 @@ export interface VideoProductionExecutor {
   probeDuration(url: string): Promise<number>;
 }
 
-type Kind = 'film' | 'remake' | 'single';
+type Kind = 'film' | 'remake' | 'single' | 'edit';
+/** Seedance 参考视频上限（编辑的原视频同样适用）。 */
+const EDIT_MAX_SOURCE_SECONDS = 15;
 type Stage = 'planning' | 'waiting_credits' | 'producing' | 'composing' | 'succeeded' | 'failed' | 'cancelled';
 type StepStatus = 'pending' | 'submitted' | 'succeeded' | 'failed';
 interface Step { status: StepStatus; taskId?: string; url?: string; error?: string; attempts: number; submittedAt?: number }
@@ -159,7 +161,8 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
     const access = await exec.seedanceAccess(sleepReq(userId, input.teamId)).catch(() => ({ allowed: false }));
     if (!access.allowed) throw new ForbiddenException('Seedance 2.x 仅支持 VIP 或已配置对应权益的白名单用户使用');
     const id = `vprod_${Date.now().toString(36)}${randomBytes(6).toString('hex')}`;
-    const meta: JobMeta = { input, stage: input.kind === 'single' ? 'producing' : 'planning', images: {}, clips: {}, warnings: [], startedAt: Date.now() };
+    const meta: JobMeta = { input, stage: input.kind === 'single' || input.kind === 'edit' ? 'producing' : 'planning', images: {}, clips: {}, warnings: [], startedAt: Date.now() };
+    if (input.kind === 'edit') await this.prepareEdit(input, meta, exec);
     if (input.kind === 'single') {
       const model = (input.videoModel || 'seedance-2.0') as GraphClip['seedanceModel'];
       const option = findVideoModel(model)!;
@@ -291,11 +294,30 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /**
+   * 在原视频上编辑：不规划、不重拍，一段 Seedance 2.5 edit，输出跟随原片时长（12-01 用户：「复刻视频，往里面加入一只猫」
+   * 不该被整条重拍）。原视频超过上游参考视频上限时在提交前拒绝，不让用户等到上游失败。
+   */
+  private async prepareEdit(input: JobInput, meta: JobMeta, exec: VideoProductionExecutor) {
+    const seconds = await exec.probeDuration(input.referenceVideoUrl!).catch(() => NaN);
+    if (!Number.isFinite(seconds) || seconds <= 0) fail('读不出原视频时长，请换一个视频文件再试');
+    if (seconds > EDIT_MAX_SOURCE_SECONDS) fail(`视频编辑只支持 ${EDIT_MAX_SOURCE_SECONDS} 秒以内的原视频（当前 ${seconds.toFixed(1)} 秒），请先剪短再上传`);
+    meta.sourceSeconds = seconds;
+    const clip: GraphClip = {
+      key: 'clip:1', title: '编辑原视频', prompt: input.prompt!, seedanceModel: 'seedance-2.5', mode: 'video_editing',
+      durationSeconds: Math.round(seconds), resolution: input.resolution || DEFAULT_RESOLUTION, aspectRatio: '跟随原片',
+      sourceVideo: 'input:video', references: [], mentions: [],
+    };
+    meta.graph = { images: [], clips: [clip], warnings: [] };
+    meta.clips[clip.key] = { status: 'pending', attempts: 0 };
+    if (input.referenceImageUrls.length) meta.warnings.push('视频编辑不使用附带的图片');
+  }
+
   // ------------------------------------------------------------- input
 
   private async parseInput(raw: any, rawTeamId: unknown): Promise<JobInput> {
     if (!raw || typeof raw !== 'object') fail('请求体无效');
-    const kind: Kind = raw.mode === 'remake' ? 'remake' : raw.mode === 'single' ? 'single' : raw.mode === 'film' || raw.mode === 'story' || raw.mode === undefined ? 'film' : fail('mode 只能是 film / remake / single') as never;
+    const kind: Kind = raw.mode === 'remake' ? 'remake' : raw.mode === 'single' ? 'single' : raw.mode === 'edit' ? 'edit' : raw.mode === 'film' || raw.mode === 'story' || raw.mode === undefined ? 'film' : fail('mode 只能是 film / remake / single / edit') as never;
     const teamId = typeof rawTeamId === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(rawTeamId) ? rawTeamId : undefined;
     const urls = (value: unknown, name: string, max: number) => {
       if (value === undefined || value === null) return [];
@@ -353,6 +375,8 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
     if (kind === 'film' && !input.story) fail('一键成片需要提供 story（故事或章节原文）');
     if (kind === 'remake' && !input.referenceVideoUrl) fail('爆款复刻需要提供 referenceVideoUrl（参考视频的公网地址）');
     if (kind === 'single' && !input.prompt) fail('单段生视频需要提供 prompt');
+    if (kind === 'edit' && !input.referenceVideoUrl) fail('视频编辑需要提供 referenceVideoUrl（原视频的公网地址）');
+    if (kind === 'edit' && !input.prompt) fail('视频编辑需要提供 prompt（要怎么改）');
     if (kind === 'single' && input.firstFrameUrl && input.referenceImageUrls.length) fail('firstFrameUrl 与 referenceImageUrls 只能二选一');
     if (kind === 'single') {
       const max = findVideoModel(input.videoModel || 'seedance-2.0')!.maxReferenceImages;
@@ -576,6 +600,7 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
 
   private urlOf(meta: JobMeta, key: string): string | undefined {
     if (key === 'input:first') return meta.input.firstFrameUrl;
+    if (key === 'input:video') return meta.input.referenceVideoUrl;
     const m = /^input:(\d+)$/.exec(key);
     if (m) return meta.input.referenceImageUrls[Number(m[1]) - 1];
     return meta.images[key]?.status === 'succeeded' ? meta.images[key].url : undefined;
@@ -748,13 +773,22 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
           files.push(file);
         }
         const out = join(dir, 'final.mp4');
-        const list = join(dir, 'list.txt');
-        await writeFile(list, files.map(f => `file '${f}'`).join('\n'));
+        const expected = await this.videoSeconds(files);
         const signatures = await Promise.all(files.map(f => this.streamSignature(f)));
         const copyable = signatures[0] !== '' && signatures.every(sig => sig === signatures[0]);
         try {
           if (!copyable) throw new Error('streams differ');
+          // 12-01 vprod_mx4r35tt4d747751dc9a：两段编码参数一致但视频时间基不同（1/90000 与 1/12288），concat 直拷把
+          // 第二段 145 帧的时间戳挤进 6 秒末尾，成片只剩第一段画面。直拷前先把各段重封装成同一时间基（不重编码）。
+          const unified = await Promise.all(files.map(async (f, i) => {
+            const file = join(dir, `u${i}.mp4`);
+            await this.ffmpeg(['-i', f, '-map', '0', '-c', 'copy', '-video_track_timescale', '90000', file]);
+            return file;
+          }));
+          const list = join(dir, 'list.txt');
+          await writeFile(list, unified.map(f => `file '${f}'`).join('\n'));
           await this.ffmpeg(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', out]);
+          await this.assertComposed(out, expected);
         } catch {
           const [w, h] = this.frameSize(clips[0]);
           const audio = (await Promise.all(files.map(f => this.hasAudio(f)))).every(Boolean);
@@ -763,6 +797,7 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
           filters.push(`${inputs}concat=n=${files.length}:v=1:a=${audio ? 1 : 0}[v]${audio ? '[a]' : ''}`);
           await this.ffmpeg([...files.flatMap(f => ['-i', f]), '-filter_complex', filters.join(';'), '-map', '[v]', ...(audio ? ['-map', '[a]', '-c:a', 'aac'] : []),
             '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2', '-movflags', '+faststart', out]);
+          await this.assertComposed(out, expected);
         }
         if ((await stat(out)).size === 0) throw new Error('合成结果为空');
         if (!this.oss.isEnabled()) throw new Error('OSS 未启用，无法保存成片');
@@ -773,6 +808,18 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
     });
     this.composing = run.catch(() => undefined);
     await run;
+  }
+
+  /** 各段视频轨时长之和（秒）。 */
+  private async videoSeconds(files: string[]): Promise<number> {
+    const each = await Promise.all(files.map(f => this.probe(f, ['-select_streams', 'v:0', '-show_entries', 'stream=duration'])));
+    return each.reduce((sum, value) => sum + (Number(value) || 0), 0);
+  }
+
+  /** 成片视频轨必须覆盖全部分段：直拷时间戳错乱时画面会只剩前几段而声音照常，文件本身却“正常”。 */
+  private async assertComposed(out: string, expected: number) {
+    const actual = await this.videoSeconds([out]);
+    if (!(expected > 0) || Math.abs(actual - expected) > 0.5) throw new Error(`合成视频轨时长 ${actual.toFixed(2)} 秒，与分段合计 ${expected.toFixed(2)} 秒不符`);
   }
 
   private frameSize(clip: GraphClip): [number, number] {
@@ -816,7 +863,7 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
       storyboard: graph ? graph.clips.map((clip, i) => ({
         index: i + 1, key: clip.key, title: clip.title, durationSeconds: clip.durationSeconds, model: clip.seedanceModel, resolution: clip.resolution, aspectRatio: clip.aspectRatio,
         prompt: clip.prompt.length > 600 ? `${clip.prompt.slice(0, 600)}…` : clip.prompt,
-        references: clip.mode === 'first_frame' ? [`首帧：${titleOf(clip.firstFrame!)}`] : clip.references.map(titleOf),
+        references: clip.mode === 'first_frame' ? [`首帧：${titleOf(clip.firstFrame!)}`] : clip.mode === 'video_editing' ? ['原视频（用户提供）'] : clip.references.map(titleOf),
         status: meta.clips[clip.key]?.status, startedAt: meta.clips[clip.key]?.submittedAt ? new Date(meta.clips[clip.key]!.submittedAt!).toISOString() : null, videoUrl: meta.clips[clip.key]?.url ?? null, error: meta.clips[clip.key]?.error ?? null,
       })) : null,
       totalSeconds: graph ? graph.clips.reduce((sum, c) => sum + c.durationSeconds, 0) : null,

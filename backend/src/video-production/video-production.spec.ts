@@ -38,6 +38,12 @@ import { VideoProductionService, type VideoProductionExecutor } from './video-pr
   assert.deepEqual([ff.videoMode, ff.referenceImages, ff.aspectRatio], ['first_frame', ['https://img/a.png'], '16:9']);
   const ff25 = buildVideoCall({ prompt: 'x', seedanceModel: 'seedance-2.5', mode: 'first_frame', firstFrame: 'a', durationSeconds: 5, resolution: '720P', aspectRatio: '16:9', references: [], mentions: [] }, k => urls[k], { idempotencyKey: 'k', clientNodeId: 'n' });
   assert.deepEqual([ff25.videoMode, ff25.referenceImages, ff25.aspectRatio], ['first_frame', ['https://img/a.png'], 'adaptive']);
+  // 12-01：在原视频上编辑与画布 Seedance 2.5「视频编辑」节点同一请求。
+  const edit = buildVideoCall({ prompt: ' 画面右下角加入一只橘猫，其余不变 ', seedanceModel: 'seedance-2.5', mode: 'video_editing', sourceVideo: 'input:video', durationSeconds: 11,
+    resolution: '720P', aspectRatio: '跟随原片', references: [], mentions: [] }, k => (k === 'input:video' ? 'https://in/source.mp4' : undefined), { idempotencyKey: 'k', clientNodeId: 'n' });
+  assert.deepEqual([edit.videoMode, edit.omniReferenceTaskType, edit.duration, edit.aspectRatio, edit.seedanceModel], ['video_editing', 'edit', -1, 'adaptive', 'seedance-2.5']);
+  assert.deepEqual(edit.referenceVideos, ['https://in/source.mp4']); assert.ok(!('referenceImages' in edit)); assert.equal(edit.prompt, '画面右下角加入一只橘猫，其余不变');
+  assert.throws(() => buildVideoCall({ prompt: 'x', seedanceModel: 'seedance-2.5', mode: 'video_editing', sourceVideo: 'input:video', durationSeconds: 5, resolution: '720P', aspectRatio: 'x', references: [], mentions: [] }, () => undefined, { idempotencyKey: 'k', clientNodeId: 'n' }), /原视频/);
   assert.throws(() => buildVideoCall({ prompt: 'x'.repeat(5001), seedanceModel: 'seedance-2.0', mode: 'reference_images', durationSeconds: 5, resolution: '720P', aspectRatio: '16:9', references: [], mentions: [] }, () => undefined, { idempotencyKey: 'k', clientNodeId: 'n' }), /5000/);
 }
 
@@ -227,6 +233,33 @@ async function pipelineRun() {
     assert.equal(dims, '480,854', 'mixed clips are re-encoded to the clip frame');
     const mixedSeconds = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mixedFile]).toString());
     assert.ok(mixedSeconds > 1.8 && mixedSeconds < 2.5, String(mixedSeconds));
+    // 12-01 vprod_mx4r35tt4d747751dc9a：两段编码参数相同、视频时间基不同（1/90000 与 1/12288），直拷拼接曾把第二段画面挤没。
+    store.set('/up/tb.mp4', (() => { const f = join(dir, 'tb.mp4'); execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=320x568:d=1:r=24', '-f', 'lavfi', '-i', 'sine=d=1',
+      '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-video_track_timescale', '90000', f]); return readFileSync(f); })());
+    // c1 是 24fps 默认的 1/12288，tb 写成 1/90000，与线上两段同序。
+    const tbMeta: any = { input: { kind: 'remake' }, graph: { clips: [{ key: 'a', resolution: '480P', aspectRatio: '9:16' }, { key: 'b', resolution: '480P', aspectRatio: '9:16' }] },
+      clips: { a: { url: `${base}/up/tb.mp4` }, b: { url: `${base}/up/c1.mp4` } } };
+    await (service as any).compose({ id: 'timebase', userId }, tbMeta);
+    const tbFile = join(dir, 'timebase.mp4');
+    require('node:fs').writeFileSync(tbFile, store.get(new URL(tbMeta.finalVideoUrl).pathname)!);
+    const tbVideo = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=duration,width', '-of', 'csv=p=0', tbFile]).toString().trim().split(',');
+    assert.equal(tbVideo[0], '320', 'same-parameter clips are still joined without re-encoding');
+    assert.ok(Number(tbVideo[1]) > 1.9 && Number(tbVideo[1]) < 2.2, `video track covers both clips: ${tbVideo[1]}`);
+
+    // 12-01：「视频里加一只猫，其他不变」在原视频上编辑，不规划、不重拍；原视频超过上游上限在提交前拒绝。
+    exec.probeDuration = async () => 17;
+    await assert.rejects(service.create(userId, { mode: 'edit', referenceVideoUrl: `${base}/up/c1.mp4`, prompt: '加一只猫' }, undefined), /15 秒以内/);
+    await assert.rejects(service.create(userId, { mode: 'edit', referenceVideoUrl: `${base}/up/c1.mp4` }, undefined), /prompt/);
+    exec.probeDuration = async () => 10.8;
+    const editJob = await service.create(userId, { mode: 'edit', referenceVideoUrl: `${base}/up/c1.mp4`, prompt: '画面里加入一只橘猫，其余不变', referenceImageUrls: ['https://in/cat.png'] }, undefined);
+    assert.equal(editJob.stage, 'producing'); assert.equal(editJob.mode, 'edit'); assert.ok(!rows.get(editJob.jobId).metadata.planTaskId);
+    const before = calls.length;
+    await drive(editJob.jobId);
+    const editCalls = calls.slice(before);
+    assert.deepEqual(editCalls.map(c => c.type), ['video'], 'one edit call, no planning images');
+    assert.deepEqual([editCalls[0].dto.videoMode, editCalls[0].dto.duration, editCalls[0].dto.referenceVideos], ['video_editing', -1, [`${base}/up/c1.mp4`]]);
+    const editDone = await service.get(editJob.jobId, userId);
+    assert.equal(editDone.status, 'succeeded'); assert.ok(editDone.finalVideoUrl); assert.deepEqual(editDone.warnings, ['视频编辑不使用附带的图片']);
     console.log('video production: request builders, plan → images → Seedance → retry → ffmpeg compose → OSS, credit pause/resume with clip edits, single clip, cancel, ownership checks passed');
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 }
