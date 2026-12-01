@@ -12,6 +12,8 @@ import { CreditsService } from '../credits/credits.service';
 import { BusinessPolicyService } from '../business-policy/business-policy.service';
 import { TeamCreditLedgerService } from '../team-credits/team-credit-ledger.service';
 import { GatewayConsumptionOrdersService } from './gateway-consumption-orders.service';
+import { ClsServiceManager } from 'nestjs-cls';
+import { TenantContextService } from '../tenancy/tenant-context.service';
 import { GatewayConsumptionOrdersController } from './gateway-consumption-orders.controller';
 import { consumptionCredits, GatewayConsumptionPayload, signGatewayRequest, verifyConsumptionEnvelope } from './gateway-consumption.protocol';
 
@@ -24,7 +26,8 @@ const config = { get: (key: string) => ({ TANVA_CONSUMPTION_SECRET: secret, NEW_
 const credits = new CreditsService(db, config, new BusinessPolicyService(db), {} as any);
 const ledger = new TeamCreditLedgerService(db);
 const publisher = { publish: async () => undefined } as any;
-const service = () => new GatewayConsumptionOrdersService(db, config, credits, ledger, publisher);
+const tenantContext = new TenantContextService(ClsServiceManager.getClsService());
+const service = () => new GatewayConsumptionOrdersService(db, config, credits, ledger, publisher, tenantContext);
 const orders = service();
 const envelope = (payload: GatewayConsumptionPayload, timestamp = String(Math.floor(Date.now() / 1000))) => {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -74,7 +77,7 @@ async function run() {
   const user = await owner(); const id = await admit(user.id);
   assert.equal(orders.isWebEnabled(), true, 'an unset scope retains existing global behavior');
   const desktopConfig = { get: (key: string) => key === 'TANVA_CONSUMPTION_SCOPE' ? 'desktop' : config.get(key) } as ConfigService;
-  const desktopOrders = new GatewayConsumptionOrdersService(db, desktopConfig, credits, ledger, publisher);
+  const desktopOrders = new GatewayConsumptionOrdersService(db, desktopConfig, credits, ledger, publisher, tenantContext);
   const webRow = await db.apiUsageRecord.create({ data: { userId: user.id, serviceType: 'gemini-text', serviceName: 'scope fixture',
     provider: 'new-api', model: 'deepseek-v4.1-flash', creditsUsed: 0, responseStatus: 'pending',
     requestParams: { deepseekBilling: { bodyHash: hash } } } });
@@ -146,6 +149,20 @@ async function run() {
   (restarted as any).fetchImpl = async (input: string, init: RequestInit) => { assert(String(input).includes('/v1/tanva/consumptions/')); assert.equal(init.method, 'GET'); return Response.json(envelope(pulledProof)); };
   await db.apiUsageRecord.update({ where: { id: pulled }, data: { consumptionNextCheckAt: new Date(0) } });
   await restarted.reconcilePendingOrders(); assert.equal((await restarted.getState(pulled)).status, 'settled');
+  // 12-01: the callback lands on the main site and the cron has no request, so neither carries the order's site.
+  // Another site's orders were invisible to both (callbacks 404ed "未登记" from 11-23); they must settle in their own site.
+  const site = <T>(fn: () => Promise<T>) => tenantContext.runAsTenant('tenant_site_fixture', fn);
+  const siteUser = await site(() => owner());
+  const siteRejected = await site(() => admit(siteUser.id));
+  const siteBefore = await site(() => balance(siteUser.id));
+  assert.equal((await orders.receiveEnvelope(envelope(proof(siteRejected, 'rejected')))).status, 'rejected');
+  assert.equal(await site(() => balance(siteUser.id)), siteBefore + 30, 'the site wallet is refunded');
+  const siteRefund = await tenantContext.runAsPlatform(() => db.creditTransaction.findFirstOrThrow({ where: { apiUsageId: siteRejected, type: 'refund' } }));
+  assert.equal(siteRefund.tenantId, 'tenant_site_fixture', 'the refund is written in the order\'s own site');
+  const sitePulled = await site(() => admit(siteUser.id)); const sitePulledProof = proof(sitePulled);
+  (restarted as any).fetchImpl = async () => Response.json(envelope(sitePulledProof));
+  await tenantContext.runAsPlatform(() => db.apiUsageRecord.update({ where: { id: sitePulled }, data: { consumptionNextCheckAt: new Date(0) } }));
+  await restarted.reconcilePendingOrders(); assert.equal((await restarted.reconcile(sitePulled)).status, 'settled');
   const team = await db.team.create({ data: { ownerId: user.id, name: 'Consumption team', memberships: { create: { userId: user.id, role: 'owner', creditQuotaMonthly: 1000, creditQuotaTotal: 1000 } }, creditAccount: { create: { balance: 1000, totalEarned: 1000 } } } });
   const teamOrder = await admit(user.id, 30, team.id); const personalBefore = await balance(user.id);
   await db.apiUsageRecord.update({ where: { id: teamOrder }, data: { responseStatus: 'failed' } });

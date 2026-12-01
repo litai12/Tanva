@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreditsService } from '../credits/credits.service';
 import { TeamCreditLedgerService } from '../team-credits/team-credit-ledger.service';
 import { TeamCreditsPublisher } from '../team-collab/team-credits-publisher.service';
+import { TenantContextService } from '../tenancy/tenant-context.service';
 import { ConsumptionOrderResult, consumptionCredits, canonicalConsumptionJson, GatewayConsumptionPayload, sha256, signGatewayRequest, verifyConsumptionEnvelope } from './gateway-consumption.protocol';
 
 const TERMINAL = new Set(['settled', 'rejected']);
@@ -25,7 +26,19 @@ export class GatewayConsumptionOrdersService {
   private readonly fetchImpl: typeof fetch = (...args) => fetch(...args);
   constructor(private readonly prisma: PrismaService, private readonly config: ConfigService,
     private readonly credits: CreditsService, private readonly ledger: TeamCreditLedgerService,
-    private readonly publisher: TeamCreditsPublisher) {}
+    private readonly publisher: TeamCreditsPublisher, private readonly tenantContext: TenantContextService) {}
+
+  /**
+   * 网关回执打到主站域名、对账是 cron，都没有订单所属站点的租户上下文；按租户注入的查询看不到其它站点的订单，
+   * 回执报「消费订单未登记」、对账永远跳过（11-23 多租户上线起积压，12-01 发现）。订单号全局唯一且回执已验签：
+   * 平台态只用来查出订单属于哪个租户，校验与结算在该租户内执行，退款流水落回用户自己的站点（同支付回调）。
+   */
+  private async inOrderTenant<T>(apiUsageId: string, fn: () => Promise<T>): Promise<T> {
+    const owner = await this.tenantContext.runAsPlatform(() =>
+      this.prisma.apiUsageRecord.findUnique({ where: { id: apiUsageId }, select: { tenantId: true } }));
+    if (!owner) throw new NotFoundException('消费订单不存在');
+    return this.tenantContext.runAsTenant(owner.tenantId, fn);
+  }
 
   isEnabled(): boolean { return !!this.config.get<string>('TANVA_CONSUMPTION_SECRET')?.trim(); }
   // Restrict new admissions without disabling proof recovery for existing orders.
@@ -86,9 +99,11 @@ export class GatewayConsumptionOrdersService {
     let payload: GatewayConsumptionPayload;
     try { payload = verifyConsumptionEnvelope(envelope, this.secret()); }
     catch { throw new UnauthorizedException('无效网关消费回执签名或数据'); }
-    await this.persistProof(payload);
-    await this.settlePersisted(payload.orderId);
-    return this.getState(payload.orderId);
+    return this.inOrderTenant(payload.orderId, async () => {
+      await this.persistProof(payload);
+      await this.settlePersisted(payload.orderId);
+      return this.getState(payload.orderId);
+    });
   }
   private async persistProof(payload: GatewayConsumptionPayload): Promise<void> {
     await this.prisma.$transaction(async tx => {
@@ -166,6 +181,9 @@ export class GatewayConsumptionOrdersService {
     });
   }
   async reconcile(apiUsageId: string): Promise<ConsumptionOrderResult> {
+    return this.inOrderTenant(apiUsageId, () => this.reconcileInTenant(apiUsageId));
+  }
+  private async reconcileInTenant(apiUsageId: string): Promise<ConsumptionOrderResult> {
     let state = await this.getState(apiUsageId);
     if (!state.enabled || TERMINAL.has(state.status!)) return state;
     // Retained terminal proof is sufficient even while the gateway is down.
@@ -201,8 +219,8 @@ export class GatewayConsumptionOrdersService {
     if (!this.isEnabled() || this.running) return;
     this.running = true;
     try {
-      const rows = await this.prisma.apiUsageRecord.findMany({ where: { consumptionStatus: { in: ['pending', 'reconciliation_required'] },
-        consumptionNextCheckAt: { lte: new Date() } }, orderBy: [{ consumptionNextCheckAt: 'asc' }, { id: 'asc' }], take: 100, select: { id: true } });
+      const rows = await this.tenantContext.runAsPlatform(() => this.prisma.apiUsageRecord.findMany({ where: { consumptionStatus: { in: ['pending', 'reconciliation_required'] },
+        consumptionNextCheckAt: { lte: new Date() } }, orderBy: [{ consumptionNextCheckAt: 'asc' }, { id: 'asc' }], take: 100, select: { id: true } }));
       // Bounded concurrency and persistent next-check backoff prevent starvation.
       for (let i = 0; i < rows.length; i += 5) await Promise.allSettled(rows.slice(i, i + 5).map(row => this.reconcile(row.id)));
     } catch { this.logger.warn('网关消费订单自动对账暂不可用，保留原订单等待下次查询'); }
