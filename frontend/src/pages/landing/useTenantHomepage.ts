@@ -5,11 +5,13 @@ export type HomepageKind = 'default' | 'newway' | 'xingdou';
 export interface TenantSiteInfo {
   homepage: HomepageKind;
   hideLogo: boolean;
+  hideMobileRecharge: boolean;
   name: string | null;
 }
 
 const CACHE_KEY = 'tenant-homepage';
 const HIDE_LOGO_CACHE_KEY = 'tenant-hide-logo';
+const HIDE_MOBILE_RECHARGE_CACHE_KEY = 'tenant-hide-mobile-recharge';
 const KNOWN_KINDS: HomepageKind[] = ['default', 'newway', 'xingdou'];
 
 function normalizeKind(value: unknown): HomepageKind | null {
@@ -24,9 +26,9 @@ function readHomepageCache(): HomepageKind | null {
   }
 }
 
-function readHideLogoCache(): boolean | null {
+function readBoolCache(key: string): boolean | null {
   try {
-    const raw = sessionStorage.getItem(HIDE_LOGO_CACHE_KEY);
+    const raw = sessionStorage.getItem(key);
     if (raw === '1') return true;
     if (raw === '0') return false;
     return null;
@@ -56,6 +58,7 @@ function fetchSiteInfoOnce(): Promise<TenantSiteInfo> {
       const info: TenantSiteInfo = {
         homepage: normalizeKind(data?.homepage) ?? 'default',
         hideLogo: Boolean(data?.hideLogo),
+        hideMobileRecharge: Boolean(data?.hideMobileRecharge),
         name: typeof data?.name === 'string' ? data.name : null,
       };
       cachedSiteInfo = info;
@@ -63,6 +66,7 @@ function fetchSiteInfoOnce(): Promise<TenantSiteInfo> {
       try {
         sessionStorage.setItem(CACHE_KEY, info.homepage);
         sessionStorage.setItem(HIDE_LOGO_CACHE_KEY, info.hideLogo ? '1' : '0');
+        sessionStorage.setItem(HIDE_MOBILE_RECHARGE_CACHE_KEY, info.hideMobileRecharge ? '1' : '0');
       } catch {
         /* 隐私模式等场景忽略 */
       }
@@ -109,7 +113,7 @@ export function useTenantHomepage(): HomepageKind | null {
 export function useHideBrandLogo(): boolean {
   const [hideLogo, setHideLogo] = useState<boolean>(() => {
     if (cachedSiteInfo) return cachedSiteInfo.hideLogo;
-    const cached = readHideLogoCache();
+    const cached = readBoolCache(HIDE_LOGO_CACHE_KEY);
     return cached ?? true;
   });
 
@@ -128,4 +132,32 @@ export function useHideBrandLogo(): boolean {
   }, []);
 
   return hideLogo;
+}
+
+/**
+ * 当前租户是否开启「隐藏 m 站充值入口」（会员与充值、余额不足时的「去充值」）。
+ * 与 useHideBrandLogo 共享同一次 site-info 请求；首次加载无缓存时先返回 true，
+ * 避免开启隐藏的分站闪现充值入口；接口失败回落 false（不隐藏）。
+ */
+export function useHideMobileRecharge(): boolean {
+  const [hidden, setHidden] = useState<boolean>(() => {
+    if (cachedSiteInfo) return cachedSiteInfo.hideMobileRecharge;
+    return readBoolCache(HIDE_MOBILE_RECHARGE_CACHE_KEY) ?? true;
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchSiteInfoOnce()
+      .then((info) => {
+        if (!cancelled) setHidden(info.hideMobileRecharge);
+      })
+      .catch(() => {
+        if (!cancelled) setHidden(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return hidden;
 }

@@ -76,6 +76,7 @@ export class TenantAdminService {
       isPlatform: t.isPlatform,
       homepage: t.homepage ?? 'default',
       hideLogo: Boolean(t.hideLogo),
+      hideMobileRecharge: Boolean(t.hideMobileRecharge),
       createdAt: t.createdAt,
       userCount: countMap.get(t.id) ?? 0,
       admins: t.isPlatform ? [] : (adminsMap.get(t.id) ?? []),
@@ -231,6 +232,9 @@ export class TenantAdminService {
         ...(dto.status ? { status: dto.status } : {}),
         ...(dto.homepage ? { homepage: dto.homepage } : {}),
         ...(typeof dto.hideLogo === 'boolean' ? { hideLogo: dto.hideLogo } : {}),
+        ...(typeof dto.hideMobileRecharge === 'boolean'
+          ? { hideMobileRecharge: dto.hideMobileRecharge }
+          : {}),
       },
     });
     return this.getTenant(id);

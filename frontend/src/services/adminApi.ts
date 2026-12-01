@@ -418,6 +418,8 @@ export interface TenantInfo {
   homepage: "default" | "newway" | "xingdou";
   // 是否隐藏平台 Logo（开启后电脑端与 m 站均不展示）
   hideLogo?: boolean;
+  // 是否隐藏 m 站充值入口（仅移动站点生效）
+  hideMobileRecharge?: boolean;
   createdAt: string;
   userCount: number;
   // 分站管理员列表及其积分池余额（主站超管可直接充值）
@@ -504,6 +506,7 @@ export async function updateTenant(
     status?: "active" | "suspended";
     homepage?: "default" | "newway" | "xingdou";
     hideLogo?: boolean;
+    hideMobileRecharge?: boolean;
   },
 ): Promise<TenantInfo> {
   const response = await request(`/api/admin/tenants/${id}`, {

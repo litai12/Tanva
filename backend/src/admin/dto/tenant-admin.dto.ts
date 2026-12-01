@@ -35,6 +35,11 @@ export class UpdateTenantDto {
   @IsOptional()
   @IsBoolean()
   hideLogo?: boolean;
+
+  // 是否隐藏 m 站充值入口（仅移动站点生效）
+  @IsOptional()
+  @IsBoolean()
+  hideMobileRecharge?: boolean;
 }
 
 export class AddDomainDto {

@@ -15,19 +15,20 @@ export class SettingsPublicController {
   ) {}
 
   @Get('site-info')
-  @ApiOperation({ summary: '当前站点（按 Host 解析的租户）公开信息：名称/首页模板' })
+  @ApiOperation({ summary: '当前站点（按 Host 解析的租户）公开信息：名称/首页模板/白标开关' })
   async getSiteInfo() {
     // CLS 中间件已按 Host 解析租户；Tenant 是全局白名单表，不受租户扩展注入
     const tenantId = this.tenantContext.getTenantId();
     const tenant = await (this.prisma as any).tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true, name: true, homepage: true, hideLogo: true },
+      select: { id: true, name: true, homepage: true, hideLogo: true, hideMobileRecharge: true },
     });
     return {
       tenantId,
       name: tenant?.name ?? null,
       homepage: tenant?.homepage ?? 'default',
       hideLogo: Boolean(tenant?.hideLogo),
+      hideMobileRecharge: Boolean(tenant?.hideMobileRecharge),
     };
   }
 

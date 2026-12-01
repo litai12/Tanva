@@ -143,6 +143,15 @@ export default function TenantManagement() {
     }
   };
 
+  const handleToggleHideMobileRecharge = async (t: TenantInfo) => {
+    try {
+      await updateTenant(t.id, { hideMobileRecharge: !t.hideMobileRecharge });
+      await load();
+    } catch (e: any) {
+      setErr(e?.message || "更新隐藏 m 站充值入口设置失败");
+    }
+  };
+
   const handleRechargeAdminPool = async () => {
     if (!rechargeModal) return;
     const amount = Number(rechargeAmount);
@@ -476,6 +485,21 @@ export default function TenantManagement() {
                   />
                   <span>隐藏 Logo（电脑端与 m 站不展示）</span>
                   {t.hideLogo && (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-700">
+                      已隐藏
+                    </span>
+                  )}
+                </label>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600 select-none">
+                  <input
+                    type="checkbox"
+                    className="h-3.5 w-3.5 rounded border-gray-300 accent-blue-600"
+                    checked={Boolean(t.hideMobileRecharge)}
+                    onChange={() => void handleToggleHideMobileRecharge(t)}
+                  />
+                  <span>隐藏 m 站充值入口（会员与充值、去充值按钮）</span>
+                  {t.hideMobileRecharge && (
                     <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-700">
                       已隐藏
                     </span>

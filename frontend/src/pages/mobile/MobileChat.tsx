@@ -10,7 +10,7 @@ import ImageSetCard from './ImageSetCard';
 import TanvasMark from './TanvasMark';
 import WelcomePrompt from './WelcomePrompt';
 import whiteLogo from '@/assets/tanvas-mark-white.svg';
-import { useHideBrandLogo } from '@/pages/landing/useTenantHomepage';
+import { useHideBrandLogo, useHideMobileRecharge } from '@/pages/landing/useTenantHomepage';
 
 const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
@@ -357,6 +357,7 @@ const MobileChat = forwardRef<MobileChatHandle, Props>(function MobileChat({ con
 export default MobileChat;
 
 function MessageRow({ message: m }: { message: ViewMessage }) {
+  const hideRecharge = useHideMobileRecharge();
   if (m.role === 'user') {
     return (
       <div className="flex flex-col items-end gap-2">
@@ -390,7 +391,7 @@ function MessageRow({ message: m }: { message: ViewMessage }) {
     return (
       <div className="space-y-2">
         <div className="text-[15px] leading-7 text-[#FFB3A8]">{m.content}</div>
-        {/余额|积分/.test(m.content) && (
+        {!hideRecharge && /余额|积分/.test(m.content) && (
           <a href={`/my-credits?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`} className="inline-flex h-9 items-center rounded-full bg-[#F4F2EE] px-4 text-sm font-medium text-[#141414]">去充值</a>
         )}
       </div>

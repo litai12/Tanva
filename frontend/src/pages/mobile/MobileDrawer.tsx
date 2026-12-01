@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronRight, Coins, Film, FolderOpen, LogOut, MoreHorizontal, Plus, Search, X } from 'lucide-react';
 import type { MobileConversation } from '@/services/mobileChatApi';
 import { TanvasWordmark } from './TanvasMark';
+import { useHideMobileRecharge } from '@/pages/landing/useTenantHomepage';
 
 type Props = {
   open: boolean;
@@ -25,6 +26,7 @@ export default function MobileDrawer(props: Props) {
   const { open, onClose, conversations, activeId } = props;
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const hideRecharge = useHideMobileRecharge();
   const [showAll, setShowAll] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -125,7 +127,9 @@ export default function MobileDrawer(props: Props) {
                 </div>
               </div>
               <a href={`/my-credits?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`} className="block px-4 py-3 active:bg-white/5">积分详情</a>
-              <a href={`/membership?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`} className="block px-4 py-3 active:bg-white/5">会员与充值</a>
+              {!hideRecharge && (
+                <a href={`/membership?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`} className="block px-4 py-3 active:bg-white/5">会员与充值</a>
+              )}
               <button type="button" onClick={props.onLogout} className="flex w-full items-center gap-2 px-4 py-3 text-left text-white/70 active:bg-white/5">
                 <LogOut className="h-4 w-4" />退出登录
               </button>
