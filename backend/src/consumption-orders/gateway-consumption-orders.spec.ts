@@ -86,6 +86,11 @@ async function run() {
     assert.equal(await desktopOrders.register(id, tx), true, 'existing website orders remain available for recovery');
   });
   assert.equal((await db.apiUsageRecord.findUniqueOrThrow({ where: { id: webRow.id } })).consumptionStatus, null);
+  // 12-01：用户在 /m 选的非默认小T模型，网页 scope 关着也必须登记签名订单（固定费只覆盖默认模型）。
+  const pickedRow = await db.apiUsageRecord.create({ data: { userId: user.id, serviceType: 'agent-chat', serviceName: 'xiaot-agent',
+    provider: 'new-api', model: 'xiaot-agent-gpt-5-6-terra', creditsUsed: 10, responseStatus: 'pending',
+    requestParams: { deepseekBilling: { bodyHash: hash, selectedModel: true } } } });
+  await db.$transaction(async tx => assert.equal(await desktopOrders.register(pickedRow.id, tx), true, 'a picked model bills by consumption order'));
   // Known model output may already be successful. Consumption settlement remains independent.
   await db.apiUsageRecord.update({ where: { id }, data: { responseStatus: 'success', requestParams: { gatewayConsumption: { orderHash: hash }, modelOutput: { status: 'ready', response: { text: 'original' } } } } });
   const bodyBefore = (await db.apiUsageRecord.findUniqueOrThrow({ where: { id } })).requestParams;

@@ -201,9 +201,12 @@ export class XiaotAgentService {
     resolveCanvasQuery?: (args: Record<string, unknown>) => Promise<Record<string, unknown>>,
     rootRunId?: string,
     textStream?: XiaotTextStream,
+    options?: { model?: string },
   ): Promise<void> {
-    // 小T固定使用 DeepSeek；旧请求、环境配置和续跑参数均不能重新启用 GPT。
-    const model = DEFAULT_XIAOT_CHAT_MODEL;
+    // 默认 DeepSeek；旧请求体与环境配置仍不能改模型。只有宿主（/m）按网关登记的小T模型校验过的选择可以换，
+    // 续跑沿用首轮选择（12-01 用户：m 站可选对话模型）。
+    const model = continuation?.model || options?.model || DEFAULT_XIAOT_CHAT_MODEL;
+    const selectedModel = model !== DEFAULT_XIAOT_CHAT_MODEL;
 
     if (!continuation) {
       const localGreeting = resolveLocalGreeting(dto.prompt);
@@ -220,7 +223,7 @@ export class XiaotAgentService {
     // 前缀防 team/user id 命名空间相撞。
     const realTeamId = continuation ? continuation.billingTeamId ?? null : await this.resolveRealTeamId(teamId, userId);
     const billingIdentity = continuation?.billingIdentity || rootRunId || randomUUID();
-    const gatewayMode = continuation?.gatewayMode ?? (this.chatBilling?.isGatewayEnabled() === true
+    const gatewayMode = continuation?.gatewayMode ?? (selectedModel || this.chatBilling?.isGatewayEnabled() === true
       || (!!rootRunId && await this.chatBilling?.hasGatewayOrder?.(userId, `${billingIdentity}:0`) === true));
     const billingOrders = [...(continuation?.billingOrders || [])];
     const hostScopeId = continuation?.hostScopeId ||
@@ -257,7 +260,8 @@ export class XiaotAgentService {
       };
       const rawBody = JSON.stringify(requestBody);
       if (gatewayMode) {
-        charge = await this.chatBilling!.begin({ userId, teamId: teamId || null, model,
+        charge = await this.chatBilling!.begin({ userId, teamId: teamId || null, model, selectedModel,
+          ...(selectedModel ? { reservedCredits: 10 } : {}),
           serviceType: 'agent-chat', serviceName: 'xiaot-agent', requestBody,
           identity: `${billingIdentity}:${continuation?.depth || 0}` });
         if (charge.duplicate) {

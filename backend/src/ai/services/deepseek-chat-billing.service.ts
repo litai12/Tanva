@@ -89,6 +89,8 @@ export class DeepSeekChatBillingService {
     userId: string; teamId?: string | null; model: string; serviceType: ServiceType;
     serviceName: string; requestBody: Record<string, unknown>; identity?: string;
     gatewayOnly?: boolean; reservedCredits?: number;
+    /** 用户在 /m 选的非默认小T模型：只能按签名订单的实际用量结算，不受网页对话 scope 开关限制（12-01）。 */
+    selectedModel?: boolean;
   }): Promise<DeepSeekChatCharge> {
     const identity = input.identity || randomUUID();
     const apiUsageId = `deepseek-chat:${createHash('sha256').update(`${input.userId}:${identity}`).digest('hex')}`;
@@ -112,7 +114,8 @@ export class DeepSeekChatBillingService {
           needsSettlement: billing.state !== 'completed', gatewayMode: billing.gatewayMode === true,
           gatewayBasis: billing.basis };
       }
-      if (!this.handlesModel(input.model) && !(input.gatewayOnly && this.isGatewayEnabled())) {
+      if (!this.handlesModel(input.model) && !(input.gatewayOnly && this.isGatewayEnabled())
+        && !(input.selectedModel && this.orders?.isEnabled())) {
         throw new ForbiddenException('此模型未纳入对话计价合同');
       }
       // Replays use their original quote even if today's calendar cannot quote a new request.
@@ -132,7 +135,7 @@ export class DeepSeekChatBillingService {
         apiUsageId, serviceType: input.serviceType, serviceName: input.serviceName,
         provider: 'new-api', model: input.model, responseStatus: ApiResponseStatus.PENDING,
         requestParams: { deepseekBilling: { state: 'pending', bodyHash,
-          ...(snapshot ? { snapshot } : {}), reservation },
+          ...(snapshot ? { snapshot } : {}), reservation, ...(input.selectedModel ? { selectedModel: true } : {}) },
           ...(teamId ? { teamId } : {}) },
       }, tx);
       if (teamId) {

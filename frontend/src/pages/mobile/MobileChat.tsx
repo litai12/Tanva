@@ -9,6 +9,8 @@ import ImageCard from './ImageCard';
 import ImageSetCard from './ImageSetCard';
 import TanvasMark from './TanvasMark';
 import WelcomePrompt from './WelcomePrompt';
+import { ModelSettingsButton } from './ModelSettingsSheet';
+import { useModelPrefs } from './useModelPrefs';
 import whiteLogo from '@/assets/tanvas-mark-white.svg';
 import { useHideBrandLogo, useHideMobileRecharge } from '@/pages/landing/useTenantHomepage';
 
@@ -61,6 +63,7 @@ const MobileChat = forwardRef<MobileChatHandle, Props>(function MobileChat({ con
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [text, setText] = useState('');
+  const modelPrefs = useModelPrefs();
   const [multiline, setMultiline] = useState(false);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [sending, setSending] = useState(false);
@@ -237,7 +240,7 @@ const MobileChat = forwardRef<MobileChatHandle, Props>(function MobileChat({ con
     setDrafts([]);
     const convId = id!;
     try {
-      await mobileChatApi.send(convId, { text: body, attachments }, (event, data) => {
+      await mobileChatApi.send(convId, { text: body, attachments, ...(modelPrefs.prefs ? { models: modelPrefs.prefs } : {}) }, (event, data) => {
         if (activeId.current !== convId) return;
         if (event === 'status') setMessages((m) => m.map((x) => x.id === placeholderId ? { ...x, statusText: data.text } : x));
         else if (event === 'delta' && typeof data.text === 'string') setMessages((m) => m.map((x) => x.id === placeholderId ? { ...x, content: x.content + data.text } : x));
@@ -307,6 +310,7 @@ const MobileChat = forwardRef<MobileChatHandle, Props>(function MobileChat({ con
             </div>
           )}
           {hint && <div className="mb-2 px-2 text-xs text-[#F5B85B]">{hint}</div>}
+          <ModelSettingsButton state={modelPrefs} disabled={sending} />
           <div className="tanva-mobile-composer rounded-[32px] border border-white/[0.12] bg-[#1B1D1B] p-[9px]">
             {drafts.length > 0 && (
               <div className="flex gap-2 overflow-x-auto px-1 pb-2 pt-1">

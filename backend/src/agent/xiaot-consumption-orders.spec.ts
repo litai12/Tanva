@@ -55,6 +55,22 @@ async function main() {
     await assert.rejects(service.run({ prompt: '原请求', mode: 'canvasAgent' }, 'user-test', () => undefined,
       undefined, undefined, undefined, 'original'), error => (error as any).getResponse().outputStatus === 'context_handoff');
     assert.equal(requests, 3, 'saved failures or context handoffs must not be resubmitted or reported as completed tasks');
+    // 12-01：/m 选的非默认小T模型：网页 scope 关着也只走签名订单（按实际用量），请求与续跑都用所选模型。
+    enabled = false; requests = 0; orders.length = 0; legacyCharges = 0;
+    const sentModels: string[] = [];
+    coordinator.begin = async (input: any) => { orders.push(input); return { apiUsageId: input.identity, gatewayMode: true, duplicate: false }; };
+    coordinator.gatewayHeaders = async (charge: any, request: any) => { sentModels.push(JSON.parse(request.rawBody).model); return { 'X-Tanva-Order-Id': charge.apiUsageId }; };
+    globalThis.fetch = async () => {
+      requests++;
+      const delta = requests < 2 ? { tool_calls: [{ index: 0, id: 'q', function: { name: 'host_tool', arguments: JSON.stringify({ name: 'query_canvas', arguments: { scope: 'all' } }) } }] }
+        : { content: '选定模型回复' };
+      return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: requests < 2 ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    };
+    await service.run({ prompt: '读取画布', sessionId: 's2', mode: 'canvasAgent', canvasContext: { nodes: [], edges: [] } }, 'user-test', () => undefined,
+      undefined, undefined, undefined, 'picked-run', undefined, { model: 'xiaot-agent-gpt-5-6-terra' });
+    assert.deepEqual(sentModels, ['xiaot-agent-gpt-5-6-terra', 'xiaot-agent-gpt-5-6-terra'], 'continuations keep the picked model');
+    assert.ok(orders.every(order => order.selectedModel === true && order.model === 'xiaot-agent-gpt-5-6-terra'));
+    assert.equal(legacyCharges, 0, 'a picked model is never billed the fixed two credits');
     console.log('Xiaot physical orders, pending output and legacy charge exclusion: passed');
   } finally { globalThis.fetch = originalFetch; }
 }

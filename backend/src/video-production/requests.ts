@@ -61,11 +61,11 @@ export function nearestVideoRatio(width: number, height: number): string | undef
   return best;
 }
 const GENERATE_PRO_REFERENCE_MAX = 11;
-const VIP_MODELS = new Set(['gpt-image-2.5-flare-vip', 'gpt-image-2.5-sunburst-vip']);
+export const VIP_MODELS = new Set(['gpt-image-2.5-flare-vip', 'gpt-image-2.5-sunburst-vip']);
 const TOAPI_MODELS = new Set(['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', ...VIP_MODELS, 'gemini-nano-banana-2.1', 'gemini-nano-banana-2.1-official']);
-const VIP_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9'];
-const NANO21_RATIOS = [...VIP_RATIOS, '1:4', '4:1', '1:8', '8:1'];
-const VIP_QUALITIES = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const VIP_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9'];
+export const NANO21_RATIOS = [...VIP_RATIOS, '1:4', '4:1', '1:8', '8:1'];
+export const VIP_QUALITIES = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export const findImageModel = (id: string) => IMAGE_MODEL_OPTIONS.find(m => m.id === id || m.model === id);
 export const findVideoModel = (id: string) => VIDEO_MODEL_OPTIONS.find(m => m.id === id);

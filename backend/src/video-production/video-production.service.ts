@@ -252,8 +252,13 @@ export class VideoProductionService implements OnModuleInit, OnModuleDestroy {
    * 单张生图（移动端「生成图片」）：与画布 GPT Image 节点同一套报价、预扣、结算与失败退款（image-tasks worker 闭环）。
    * 返回上游图片任务 ID，前端经 GET /api/ai/image-task/:id 轮询。
    */
-  async submitUserImage(userId: string, input: { prompt: string; referenceImageUrls: string[]; aspectRatio?: string; idempotencyKey: string }) {
-    const call = buildImageCall({ nodeType: 'gptImage2', model: 'gpt-image-2.6-sunburst', prompt: input.prompt, resolution: '2K',
+  /** /m 生图。model 是 IMAGE_MODEL_OPTIONS 的 id（用户的生成设置），不认识的回落 GPT Image 2.6 Sunburst · 2K。 */
+  async submitUserImage(userId: string, input: { prompt: string; referenceImageUrls: string[]; aspectRatio?: string; idempotencyKey: string;
+    model?: string; resolution?: string; quality?: string }) {
+    const option = (input.model ? findImageModel(input.model) : undefined) ?? findImageModel('gpt-image-2.6-sunburst')!;
+    const resolution = ['1K', '2K', '4K'].includes(String(input.resolution)) ? input.resolution! : '2K';
+    const call = buildImageCall({ nodeType: option.nodeType, model: option.model, prompt: input.prompt, resolution,
+      ...(input.quality ? { quality: input.quality as GraphImage['quality'] } : {}),
       ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}) }, input.referenceImageUrls.slice(0, 10), `mimg-${input.idempotencyKey}`);
     const res = await this.exec().submitImage(call.kind, call.dto, sleepReq(userId, undefined, input.idempotencyKey));
     if (!res?.taskId) throw new ServiceUnavailableException('生图任务未受理，请稍后重试');

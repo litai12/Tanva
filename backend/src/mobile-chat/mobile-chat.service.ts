@@ -7,10 +7,11 @@ import type { CreateAgentRunDto } from '../agent/dto/agent-run.dto';
 import { VideoProductionService, VIDEO_PRODUCTION_TASK_TYPE } from '../video-production/video-production.service';
 import {
   buildMobileManifest, collectUserUrls, composeUpstreamPrompt, MAX_MESSAGE_CHARS, MAX_RUNNING_JOBS,
-  detailAnchorPrompt, detailSectionPrompt, MOBILE_TOOL_DETAIL, previousProductReferences, MOBILE_TOOL_EDIT, MOBILE_TOOL_FILM, MOBILE_TOOL_IMAGE, MOBILE_TOOL_REMAKE, parseAttachments, titleFrom, toDetailRequest, toImageRequest, toProductionRequest,
+  detailAnchorPrompt, detailSectionPrompt, MOBILE_TOOL_DETAIL, previousProductReferences, MOBILE_TOOL_EDIT, MOBILE_TOOL_FILM, MOBILE_TOOL_IMAGE, MOBILE_TOOL_REMAKE, parseAttachments, titleFrom, toDetailRequest, toImageRequest, toProductionRequest, imageSpecOf,
   type JobBrief, type MobileAttachment,
 } from './mobile-chat.protocol';
 import { TextPump, TurnGate } from './mobile-chat.stream';
+import { chatOptionsFromGateway, DEFAULT_CHAT_MODEL, imageModelSpecs, modelPrefsNote, parseModelPrefs, videoModelSpecs, type ChatModelOption, type MobileModelPrefs } from './mobile-chat.models';
 import { fetchImage, stitchVertical } from './mobile-chat.stitch';
 import { OssService } from '../oss/oss.service';
 import { TenantContextService } from '../tenancy/tenant-context.service';
@@ -19,10 +20,14 @@ export type TurnSink = (event: string, data: Record<string, unknown>) => void;
 export interface PreparedTurn {
   userId: string; conversationId: string; text: string; attachments: MobileAttachment[];
   userMessage: MobileMessage; assistantMessage: MobileMessage; release: () => void;
+  /** 本轮用户的模型与规格设置（已按目录校验）。 */
+  prefs?: MobileModelPrefs;
 }
 
 export type ImageSetMeta = {
   title: string; aspectRatio: string;
+  /** 生图模型与规格（重试沿用）。 */
+  model?: string; resolution?: string; quality?: string;
   sections: Array<{ title: string; taskId: string | null; error?: string; prompt?: string; startedAt?: string }>;
   referenceImageUrls?: string[];
   longImageUrl?: string | null;
@@ -68,6 +73,8 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
   private readonly minCredits: number;
   private readonly maxActiveProductions: number;
   private sweepTimer?: ReturnType<typeof setInterval>;
+  private readonly gatewayBase: string;
+  private chatCatalog?: { at: number; options: ChatModelOption[] };
 
   constructor(private readonly prisma: PrismaService, private readonly xiaot: XiaotAgentService,
     private readonly productions: VideoProductionService, @Optional() config?: ConfigService, @Optional() private readonly oss?: OssService,
@@ -83,6 +90,33 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
     });
     this.minCredits = num('MOBILE_CHAT_MIN_CREDITS', 10);
     this.maxActiveProductions = num('MOBILE_MAX_ACTIVE_PRODUCTIONS', 30);
+    this.gatewayBase = String(config?.get<string>('NEW_API_BASE_URL') || process.env.NEW_API_BASE_URL || 'http://localhost:4458')
+      .replace(/\/+$/, '').replace(/\/v1$/, '');
+  }
+
+  /** 网关里登记的小T对话模型，缓存 60 秒；网关读不到时只给默认模型（不影响对话）。 */
+  private async chatModels(): Promise<ChatModelOption[]> {
+    if (this.chatCatalog && Date.now() - this.chatCatalog.at < 60_000) return this.chatCatalog.options;
+    let options: ChatModelOption[];
+    try {
+      const response = await fetch(`${this.gatewayBase}/api/models/list?enabled=true`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5_000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      options = chatOptionsFromGateway(await response.json());
+    } catch (error) {
+      this.logger.warn(`mobile chat model catalog unavailable: ${errText(error)}`);
+      return this.chatCatalog?.options ?? chatOptionsFromGateway(null);
+    }
+    this.chatCatalog = { at: Date.now(), options };
+    return options;
+  }
+
+  /** /m 「模型」弹层的目录：对话（网关登记的小T模型）、图片、视频，以及各自可选的画幅/分辨率/质量。 */
+  async models() {
+    return {
+      chat: await this.chatModels(), image: imageModelSpecs(), video: videoModelSpecs(),
+      defaults: parseModelPrefs(null, []),
+      notes: { chat: '小T（默认）每轮固定 2 积分；其它对话模型按实际用量扣积分', videoAuto: '视频模型选「自动」时按分镜规划选用 Seedance 模型' },
+    };
   }
 
   onModuleDestroy() { if (this.sweepTimer) clearInterval(this.sweepTimer); }
@@ -145,6 +179,7 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestException(`消息过长（最多 ${MAX_MESSAGE_CHARS} 字）`);
     const attachments = parseAttachments(body?.attachments);
     if (!text && !attachments.length) throw new BadRequestException('请输入内容或添加附件');
+    const prefs = parseModelPrefs(body?.models, await this.chatModels());
     // 余额前置校验：对话每轮按网关订单或固定费结算，余额不足时不进上游，避免“回复成功但扣费失败”。
     const account = await this.prisma.creditAccount.findUnique({ where: { userId }, select: { balance: true } });
     if ((account?.balance ?? 0) < this.minCredits) throw insufficient(`积分余额不足（至少需要 ${this.minCredits} 积分），请充值后再试`);
@@ -157,7 +192,7 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
         kind: 'text', content: '', status: 'streaming', createdAt: new Date(now.getTime() + 1) } });
       await this.prisma.mobileConversation.update({ where: { id: conversationId }, data: { lastMessageAt: now,
         ...(conversation.title === '新会话' ? { title: titleFrom(text, attachments) } : {}) } });
-      return { userId, conversationId, text, attachments, userMessage, assistantMessage, release };
+      return { userId, conversationId, text, attachments, userMessage, assistantMessage, release, prefs };
     } catch (error) {
       release();
       throw error;
@@ -184,7 +219,7 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
       const userUrls = collectUserUrls(history.filter(m => m.role === 'user'));
       const jobs = await this.jobBriefs(userId, history.map(m => m.jobId).filter((id): id is string => !!id));
       const dto = {
-        prompt: composeUpstreamPrompt(turn.text, turn.attachments, jobs),
+        prompt: [composeUpstreamPrompt(turn.text, turn.attachments, jobs), turn.prefs ? modelPrefsNote(turn.prefs) : ''].filter(Boolean).join('\n\n'),
         sessionId: `mobile:${conversationId}`,
         mode: 'canvasAgent',
         capabilityManifest: buildMobileManifest(),
@@ -201,7 +236,7 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
             ? this.executeDetailTool(userId, conversationId, args, userUrls, turn, `${assistantMessage.id}-${jobCount}`, sink, previousProductReferences(history))
             : name === MOBILE_TOOL_IMAGE
             ? this.executeImageTool(userId, conversationId, args, userUrls, turn, `${assistantMessage.id}-${jobCount}`, sink)
-            : this.executeTool(userId, conversationId, name, args, userUrls, turn.attachments, sink));
+            : this.executeTool(userId, conversationId, name, args, userUrls, turn.attachments, sink, turn.prefs));
         } else if (type === 'final') {
           finalText = typeof payload.message === 'string' ? payload.message : '';
         } else if (type === 'step_started' || type === 'run_started') {
@@ -209,7 +244,9 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
         }
         // flow_patch / host_ui / 其它画布事件：移动端没有画布，忽略。
       };
-      await this.xiaot.run(dto, userId, emit as any, undefined, undefined, undefined, assistantMessage.id, pump);
+      const chatModel = turn.prefs?.chatModel;
+      await this.xiaot.run(dto, userId, emit as any, undefined, undefined, undefined, assistantMessage.id, pump,
+        chatModel && chatModel !== DEFAULT_CHAT_MODEL ? { model: chatModel } : undefined);
       pump.flush();
       pump.close();
       await Promise.all(toolRuns);
@@ -285,7 +322,7 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
   private async executeImageTool(userId: string, conversationId: string, args: Record<string, unknown>, userUrls: Set<string>,
     turn: PreparedTurn, idempotencyBase: string, sink: TurnSink): Promise<void> {
     let request: ReturnType<typeof toImageRequest>;
-    try { request = toImageRequest(args, userUrls, turn.attachments); }
+    try { request = toImageRequest(args, userUrls, turn.attachments, turn.prefs); }
     catch (error) {
       const m = await this.prisma.mobileMessage.create({ data: { conversationId, userId, role: 'assistant', kind: 'error', content: `生成图片未提交：${errText(error)}` } });
       sink('message', { message: messageView(m) });
@@ -295,12 +332,12 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
       let message: MobileMessage;
       try {
         const { taskId } = await this.productions.submitUserImage(userId, { prompt: request.prompt, referenceImageUrls: request.referenceImageUrls,
-          aspectRatio: request.aspectRatio, idempotencyKey: `${idempotencyBase}-${i + 1}` });
+          aspectRatio: request.aspectRatio, idempotencyKey: `${idempotencyBase}-${i + 1}`, model: request.model, resolution: request.resolution, quality: request.quality });
         message = await this.prisma.mobileMessage.create({ data: { conversationId, userId, role: 'assistant', kind: 'image',
-          content: request.prompt.slice(0, 500), jobId: taskId, attachments: { aspectRatio: request.aspectRatio, prompt: request.prompt, referenceImageUrls: request.referenceImageUrls } as any } });
+          content: request.prompt.slice(0, 500), jobId: taskId, attachments: { aspectRatio: request.aspectRatio, prompt: request.prompt, referenceImageUrls: request.referenceImageUrls, ...imageMeta(request) } as any } });
       } catch (error) {
         message = await this.prisma.mobileMessage.create({ data: { conversationId, userId, role: 'assistant', kind: 'image',
-          content: request.prompt.slice(0, 500), attachments: { aspectRatio: request.aspectRatio, prompt: request.prompt, referenceImageUrls: request.referenceImageUrls, error: errText(error) } as any } });
+          content: request.prompt.slice(0, 500), attachments: { aspectRatio: request.aspectRatio, prompt: request.prompt, referenceImageUrls: request.referenceImageUrls, ...imageMeta(request), error: errText(error) } as any } });
       }
       sink('message', { message: messageView(message) });
     }
@@ -319,17 +356,18 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
       try { req = toDetailRequest(args, userUrls, turn.attachments); }
       catch (error) { this.logger.warn(`detail page args rejected: ${JSON.stringify(args).slice(0, 1500)}`); throw error; }
       if (!req.referenceImageUrls.length && !req.productChanged) req.referenceImageUrls = previousRefs;
-      const anchor = req.referenceImageUrls.length ? null : await this.productAnchor(userId, req, idempotencyBase, sink);
+      const anchor = req.referenceImageUrls.length ? null : await this.productAnchor(userId, req, idempotencyBase, sink, imageSpecOf(turn.prefs));
       if (anchor) req.referenceImageUrls = [anchor.imageUrl];
       sink('status', { text: '正在提交详情页…' });
+      const spec = imageSpecOf(turn.prefs);
       const sections = await Promise.all(req.sections.map(async (section, i) => {
         try {
           const { taskId } = await this.productions.submitUserImage(userId, { prompt: detailSectionPrompt(req, i),
-            referenceImageUrls: req.referenceImageUrls, aspectRatio: req.aspectRatio, idempotencyKey: `${idempotencyBase}-s${i + 1}` });
+            referenceImageUrls: req.referenceImageUrls, aspectRatio: req.aspectRatio, idempotencyKey: `${idempotencyBase}-s${i + 1}`, ...spec });
           return { title: section.title, taskId, prompt: detailSectionPrompt(req, i) };
         } catch (error) { return { title: section.title, taskId: null, error: errText(error), prompt: detailSectionPrompt(req, i) }; }
       }));
-      const meta: ImageSetMeta = { title: req.title, aspectRatio: req.aspectRatio, sections, longImageUrl: null,
+      const meta: ImageSetMeta = { title: req.title, aspectRatio: req.aspectRatio, ...imageMeta(spec), sections, longImageUrl: null,
         productReferenceUrls: req.referenceImageUrls, ...(req.product ? { product: req.product } : {}), anchor };
       message = await this.prisma.mobileMessage.create({ data: { conversationId, userId, role: 'assistant', kind: 'image_set',
         content: req.title, attachments: meta as any } });
@@ -345,9 +383,9 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
   private anchorTimeoutMs = 300_000;
 
   /** 先出商品定妆图并等到真实图片；失败就整套不提交，不退回成各屏各自文生图。 */
-  private async productAnchor(userId: string, req: ReturnType<typeof toDetailRequest>, idempotencyBase: string, sink: TurnSink) {
+  private async productAnchor(userId: string, req: ReturnType<typeof toDetailRequest>, idempotencyBase: string, sink: TurnSink, spec?: ReturnType<typeof imageSpecOf>) {
     const { taskId } = await this.productions.submitUserImage(userId, { prompt: detailAnchorPrompt(req), referenceImageUrls: [],
-      aspectRatio: '3:2', idempotencyKey: `${idempotencyBase}-anchor` });
+      aspectRatio: '3:2', idempotencyKey: `${idempotencyBase}-anchor`, ...(spec ?? {}) });
     const started = Date.now();
     for (;;) {
       const task = await this.productions.imageTaskStatus(userId, taskId).catch(() => null);
@@ -398,6 +436,8 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
       const existing = await tx.imageTask.findFirst({ where: { userId, nodeId: `mimg-${idempotencyKey}` }, orderBy: { createdAt: 'asc' } });
       const submitted = existing || await this.productions.submitUserImage(userId, {
         prompt, referenceImageUrls, aspectRatio: meta.aspectRatio || request?.aspectRatio || '1:1', idempotencyKey,
+        // 重试沿用原图的模型与规格（旧记录没有就用默认）。
+        ...(meta.model ? { model: meta.model } : {}), ...(meta.resolution ? { resolution: meta.resolution } : {}), ...(meta.quality ? { quality: meta.quality } : {}),
       });
       const nextTaskId = 'taskId' in submitted ? submitted.taskId : submitted.id;
       const startedAt = existing?.createdAt.toISOString() || new Date().toISOString();
@@ -435,10 +475,10 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async executeTool(userId: string, conversationId: string, name: string, args: Record<string, unknown>,
-    userUrls: Set<string>, turnAttachments: MobileAttachment[], sink: TurnSink): Promise<void> {
+    userUrls: Set<string>, turnAttachments: MobileAttachment[], sink: TurnSink, prefs?: MobileModelPrefs): Promise<void> {
     let message: MobileMessage;
     try {
-      const request = toProductionRequest(name, args, userUrls, turnAttachments);
+      const request = toProductionRequest(name, args, userUrls, turnAttachments, prefs);
       const running = await this.prisma.videoTask.count({ where: { userId, taskType: VIDEO_PRODUCTION_TASK_TYPE, status: { in: ['queued', 'processing'] } } });
       if (running >= MAX_RUNNING_JOBS) throw new ConflictException(`同时最多进行 ${MAX_RUNNING_JOBS} 个成片任务，请等当前任务完成后再提交`);
       // 全站在跑的成片任务上限：保护合成（ffmpeg）、下载与上游并发。
@@ -467,4 +507,9 @@ export class MobileChatService implements OnModuleInit, OnModuleDestroy {
 
 function productionLabel(tool: string): string {
   return tool === MOBILE_TOOL_EDIT ? '视频编辑' : tool === MOBILE_TOOL_REMAKE ? '一键复刻' : '一键成片';
+}
+
+/** 生图记录里留下模型与规格，重试与展示都用它。 */
+function imageMeta(spec: { model?: string; resolution?: string; quality?: string }) {
+  return { ...(spec.model ? { model: spec.model } : {}), ...(spec.resolution ? { resolution: spec.resolution } : {}), ...(spec.quality ? { quality: spec.quality } : {}) };
 }

@@ -4,6 +4,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { MOBILE_HOST_NAME } from '../agent/xiaot-host-context';
 import { isVideoAssetUrl } from '../tapcanvas-plans/tapcanvas-plans.protocol';
+import { AUTO, DEFAULT_IMAGE_MODEL, DEFAULT_IMAGE_RESOLUTION, DEFAULT_VIDEO_RESOLUTION, type MobileModelPrefs } from './mobile-chat.models';
 
 export const MOBILE_TOOL_FILM = 'tanva_make_video';
 export const MOBILE_TOOL_REMAKE = 'tanva_remake_video';
@@ -38,7 +39,7 @@ export function buildMobileManifest() {
             story: { type: 'string', description: '完整的故事或文案原文。用户只给题材时，先扩写成 200–800 字、按“开场钩子→铺陈→转折/高潮→收束”推进的故事，每段都要有事件或情绪的变化；不要写成按空间或时间逐一罗列的流水账（如一个房间接一个房间地参观）' },
             direction: { type: 'string', description: '导演设计（必填，100–400 字）：类型与调性；按目标时长分几幕、每幕约几秒、情绪怎么起伏（开场 3 秒内的钩子是什么，高潮落在哪）；镜头语言要有对比（景别大小、运镜快慢、静与动交替，不要全片同一种缓推）；光影与色彩的变化线；音乐与声音的节点（起、推、爆、收）；结尾落版画面与字幕' },
             referenceImageUrls: { type: 'array', items: { type: 'string' }, description: '用户提供的角色/场景/画风参考图 URL，只能用用户消息里出现过的地址' },
-            aspectRatio: { type: 'string', enum: [...MOBILE_RATIOS], description: '画幅，默认 9:16' },
+            aspectRatio: { type: 'string', enum: [...MOBILE_RATIOS], description: '画幅：只有用户本条消息明确要求时才填；不填按用户的生成设置（未设置为 9:16）' },
             targetSeconds: { type: 'integer', minimum: 4, maximum: 180, description: '目标总时长（秒），用户没说就不填' },
             requirements: { type: 'string', description: '风格、节奏、语言等额外要求' },
           },
@@ -66,7 +67,7 @@ export function buildMobileManifest() {
             referenceVideoUrl: { type: 'string', description: '参考视频 URL（用户上传或给出的视频直链），只能用用户消息里出现过的地址' },
             requirements: { type: 'string', description: '要保留什么、要改什么（如换成某品牌产品、换成古风）' },
             referenceImageUrls: { type: 'array', items: { type: 'string' }, description: '可选：新角色/产品/画风参考图 URL' },
-            aspectRatio: { type: 'string', enum: [...MOBILE_RATIOS], description: '画幅，不填则跟随原片' },
+            aspectRatio: { type: 'string', enum: [...MOBILE_RATIOS], description: '画幅：只有用户本条消息明确要求时才填；不填按用户的生成设置（未设置则跟随原片）' },
           },
           required: ['referenceVideoUrl'],
         },
@@ -79,7 +80,7 @@ export function buildMobileManifest() {
           properties: {
             prompt: { type: 'string', description: '完整的画面描述（主体、场景、构图、风格、光线、文字内容等），用户描述简短时自行补全' },
             referenceImageUrls: { type: 'array', items: { type: 'string' }, description: '用户提供的参考图 URL，只能用用户消息里出现过的地址' },
-            aspectRatio: { type: 'string', enum: [...MOBILE_IMAGE_RATIOS], description: '画幅，默认 1:1；长图用 9:16，横幅用 16:9' },
+            aspectRatio: { type: 'string', enum: [...MOBILE_IMAGE_RATIOS], description: '画幅：只有用户本条消息明确要求（或明说长图/横幅）时才填；不填按用户的生成设置（未设置为 1:1）' },
             count: { type: 'integer', minimum: 1, maximum: MAX_IMAGES_PER_CALL, description: '张数，默认 1' },
           },
           required: ['prompt'],
@@ -199,10 +200,14 @@ function mergedImages(
 }
 
 /** 把模型的 host_tool 参数转成 /api/video-productions 请求体；URL 必须是用户给过的，本条消息的附件由宿主直接补入。 */
-export function toProductionRequest(name: string, args: Record<string, unknown>, userUrls: Set<string>, turn: MobileAttachment[] = []): Record<string, unknown> {
+export function toProductionRequest(name: string, args: Record<string, unknown>, userUrls: Set<string>, turn: MobileAttachment[] = [], prefs?: MobileModelPrefs): Record<string, unknown> {
   const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
   const ratio = typeof args.aspectRatio === 'string' && (MOBILE_RATIOS as readonly string[]).includes(args.aspectRatio) ? args.aspectRatio : undefined;
   const requirements = str(args.requirements, 20_000);
+  // 用户的生成设置：本条消息明确要的画幅优先，其次是设置，最后才是默认。视频模型「自动」时沿用规划给的模型。
+  const preferredRatio = prefs && prefs.video.aspectRatio !== AUTO ? prefs.video.aspectRatio : undefined;
+  const resolution = prefs?.video.resolution ?? DEFAULT_VIDEO_RESOLUTION;
+  const videoModel = prefs && prefs.video.model !== AUTO ? { videoModel: prefs.video.model } : {};
   // 不指定 videoModel：沿用 TapCanvas 规划给的模型（如 Seedance 2.5），提示词与参考图数量都是按它写的。
   if (name === MOBILE_TOOL_FILM) {
     const story = str(args.story, 200_000);
@@ -213,7 +218,7 @@ export function toProductionRequest(name: string, args: Record<string, unknown>,
     const direction = str(args.direction, 4_000);
     const brief = [direction ? `导演设计：\n${direction}` : undefined, requirements].filter(Boolean).join('\n\n');
     return {
-      mode: 'film', story, aspectRatio: ratio || '9:16', resolution: '720P',
+      mode: 'film', story, aspectRatio: ratio || preferredRatio || '9:16', resolution, ...videoModel,
       ...(images.length ? { referenceImageUrls: images } : {}),
       ...(Number.isFinite(seconds) && seconds >= 4 && seconds <= 180 ? { targetSeconds: Math.round(seconds) } : {}),
       ...(brief ? { requirements: brief } : {}),
@@ -222,14 +227,14 @@ export function toProductionRequest(name: string, args: Record<string, unknown>,
   if (name === MOBILE_TOOL_EDIT) {
     const prompt = str(args.instruction ?? args.requirements ?? args.prompt, 5_000);
     if (!prompt) throw new BadRequestException('视频编辑缺少编辑指令');
-    return { mode: 'edit', referenceVideoUrl: sourceVideo(args, userUrls, turn), prompt, resolution: '720P' };
+    return { mode: 'edit', referenceVideoUrl: sourceVideo(args, userUrls, turn), prompt, resolution };
   }
   if (name === MOBILE_TOOL_REMAKE) {
     const video = sourceVideo(args, userUrls, turn);
     const images = mergedImages(args, userUrls, turn, 12, new Set([video]));
     return {
-      mode: 'remake', referenceVideoUrl: video, resolution: '720P',
-      ...(ratio ? { aspectRatio: ratio } : {}),
+      mode: 'remake', referenceVideoUrl: video, resolution, ...videoModel,
+      ...(ratio || preferredRatio ? { aspectRatio: ratio || preferredRatio } : {}),
       ...(images.length ? { referenceImageUrls: images } : {}),
       ...(requirements ? { requirements } : {}),
     };
@@ -306,15 +311,23 @@ export function detailSectionPrompt(req: DetailRequest, index: number): string {
   ].filter(Boolean).join('\n');
 }
 
-export type ImageRequest = { prompt: string; referenceImageUrls: string[]; aspectRatio: string; count: number };
+export type ImageSpec = { model: string; resolution: string; quality?: string };
+export type ImageRequest = { prompt: string; referenceImageUrls: string[]; aspectRatio: string; count: number } & ImageSpec;
 
-export function toImageRequest(args: Record<string, unknown>, userUrls: Set<string>, turn: MobileAttachment[] = []): ImageRequest {
+/** 生图模型与规格：来自用户的生成设置，没有就用默认（GPT Image 2.6 Sunburst · 2K）。 */
+export function imageSpecOf(prefs?: MobileModelPrefs): ImageSpec {
+  return prefs ? { model: prefs.image.model, resolution: prefs.image.resolution, ...(prefs.image.quality ? { quality: prefs.image.quality } : {}) }
+    : { model: DEFAULT_IMAGE_MODEL, resolution: DEFAULT_IMAGE_RESOLUTION };
+}
+
+export function toImageRequest(args: Record<string, unknown>, userUrls: Set<string>, turn: MobileAttachment[] = [], prefs?: MobileModelPrefs): ImageRequest {
   const prompt = typeof args.prompt === 'string' ? args.prompt.trim().slice(0, 8_000) : '';
   if (!prompt) throw new BadRequestException('生成图片缺少画面描述');
-  const aspectRatio = typeof args.aspectRatio === 'string' && (MOBILE_IMAGE_RATIOS as readonly string[]).includes(args.aspectRatio) ? args.aspectRatio : '1:1';
+  const explicit = typeof args.aspectRatio === 'string' && (MOBILE_IMAGE_RATIOS as readonly string[]).includes(args.aspectRatio) ? args.aspectRatio : undefined;
+  const aspectRatio = explicit || (prefs && prefs.image.aspectRatio !== AUTO ? prefs.image.aspectRatio : '1:1');
   const n = Math.round(Number(args.count));
   const count = Number.isFinite(n) ? Math.min(MAX_IMAGES_PER_CALL, Math.max(1, n)) : 1;
-  return { prompt, referenceImageUrls: mergedImages(args, userUrls, turn, 10), aspectRatio, count };
+  return { prompt, referenceImageUrls: mergedImages(args, userUrls, turn, 10), aspectRatio, count, ...imageSpecOf(prefs) };
 }
 
 const STAGE_TEXT: Record<string, string> = {

@@ -5,6 +5,7 @@ import {
   buildMobileManifest, collectUserUrls, composeUpstreamPrompt, MOBILE_TOOL_FILM, MOBILE_TOOL_IMAGE, MOBILE_TOOL_REMAKE, MOBILE_TOOL_EDIT, MOBILE_TOOL_DETAIL, toImageRequest, toDetailRequest, detailSectionPrompt, detailAnchorPrompt, previousProductReferences,
   parseAttachments, titleFrom, toProductionRequest,
 } from './mobile-chat.protocol';
+import { chatOptionsFromGateway, modelPrefsNote, parseModelPrefs } from './mobile-chat.models';
 import { MobileChatService } from './mobile-chat.service';
 import { nearestVideoRatio } from '../video-production/requests';
 import sharp from 'sharp';
@@ -82,6 +83,29 @@ const throwsMsg = (fn: () => unknown, re: RegExp) => assert.throws(fn, (e: any) 
   throwsMsg(() => toProductionRequest(MOBILE_TOOL_EDIT, {}, turnUrls, turn), /编辑指令/);
   const editNote = buildMobileManifest().notes.find(n => n.includes(MOBILE_TOOL_EDIT) && n.includes(MOBILE_TOOL_REMAKE));
   assert.ok(editNote && /其余不变/.test(editNote) && /做同款/.test(editNote), 'routing note separates editing from remaking');
+  // 12-01：/m 选对话/图片/视频模型与规格。目录外的值一律回落默认，绝不透传。
+  const chats = chatOptionsFromGateway({ data: [
+    { model_name: 'xiaot-agent-gpt-5-6-terra', kind: 'chat', status: 1, description: 'GPT-5.6 Terra' },
+    { model_name: 'gpt-image-2', kind: 'image', status: 1 }, { model_name: 'xiaot-agent-deepseek-v4-flash', kind: 'chat', status: 1, description: '小T' },
+  ] });
+  assert.deepEqual(chats.map(c => [c.modelKey, c.billing]), [['xiaot-agent-deepseek-v4-flash', 'fixed'], ['xiaot-agent-gpt-5-6-terra', 'usage']]);
+  assert.equal(chatOptionsFromGateway(null)[0].modelKey, 'xiaot-agent-deepseek-v4-flash', 'gateway down keeps the default');
+  const prefs = parseModelPrefs({ chatModel: 'xiaot-agent-gpt-5-6-terra', image: { model: 'gpt-image-2.5-flare-vip', aspectRatio: '21:9', resolution: '4K', quality: 'max' },
+    video: { model: 'seedance-2.5', aspectRatio: '16:9', resolution: '1080P' } }, chats);
+  assert.deepEqual(prefs.image, { model: 'gpt-image-2.5-flare-vip', aspectRatio: '21:9', resolution: '4K', quality: 'max' });
+  const junk = parseModelPrefs({ chatModel: 'claude-opus-5-5', image: { model: 'nope', aspectRatio: '5:1', resolution: '8K', quality: 'max' }, video: { model: 'kling-v3', resolution: '2K' } }, chats);
+  assert.deepEqual(junk, { chatModel: 'xiaot-agent-deepseek-v4-flash', image: { model: 'gpt-image-2.6-sunburst', aspectRatio: 'auto', resolution: '2K' },
+    video: { model: 'auto', aspectRatio: 'auto', resolution: '720P' } });
+  assert.equal(parseModelPrefs({ image: { model: 'nano-banana-2', aspectRatio: '21:9' } }, chats).image.aspectRatio, 'auto', 'ratio must be one the model supports');
+  const prefImage = toImageRequest({ prompt: '海报' }, urls, [], prefs);
+  assert.deepEqual([prefImage.aspectRatio, prefImage.model, prefImage.resolution, prefImage.quality], ['21:9', 'gpt-image-2.5-flare-vip', '4K', 'max']);
+  assert.equal(toImageRequest({ prompt: '横幅', aspectRatio: '16:9' }, urls, [], prefs).aspectRatio, '16:9', 'an explicit ratio in this message wins');
+  assert.equal(toImageRequest({ prompt: 'x' }, urls).aspectRatio, '1:1');
+  const filmPrefs = toProductionRequest(MOBILE_TOOL_FILM, { story: 's' }, urls, [], prefs);
+  assert.deepEqual([filmPrefs.aspectRatio, filmPrefs.resolution, filmPrefs.videoModel], ['16:9', '1080P', 'seedance-2.5']);
+  const autoRemake = toProductionRequest(MOBILE_TOOL_REMAKE, {}, turnUrls, turn, junk);
+  assert.ok(!('aspectRatio' in autoRemake) && !('videoModel' in autoRemake), 'auto ratio follows the source and auto model follows the plan');
+  assert.match(modelPrefsNote(prefs), /不要填 aspectRatio/);
   const noVideoArg = toProductionRequest(MOBILE_TOOL_REMAKE, {}, turnUrls, turn);
   assert.equal(noVideoArg.referenceVideoUrl, 'https://oss.example/src.mov', 'single video attachment used when the model omits it');
   // 线上 2026-11-20：模型把参考视频 .mp4 同时塞进 referenceImageUrls，导致上游 canvas-source 当图片解析卡死 30 分钟。
@@ -95,7 +119,7 @@ const throwsMsg = (fn: () => unknown, re: RegExp) => assert.throws(fn, (e: any) 
 
   // 生图
   const img = toImageRequest({ prompt: ' 一张海报 ', aspectRatio: '9:16', count: 9 }, turnUrls, turn);
-  assert.deepEqual(img, { prompt: '一张海报', referenceImageUrls: ['https://oss.example/car.jpeg'], aspectRatio: '9:16', count: 4 });
+  assert.deepEqual(img, { prompt: '一张海报', referenceImageUrls: ['https://oss.example/car.jpeg'], aspectRatio: '9:16', count: 4, model: 'gpt-image-2.6-sunburst', resolution: '2K' });
   assert.equal(toImageRequest({ prompt: 'x', aspectRatio: '7:1' }, turnUrls).aspectRatio, '1:1');
   throwsMsg(() => toImageRequest({}, turnUrls), /画面描述/);
   throwsMsg(() => toImageRequest({ prompt: 'x', referenceImageUrls: ['https://evil.example/a.png'] }, turnUrls), /本会话/);

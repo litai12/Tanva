@@ -109,23 +109,20 @@ func TanvaOrder(c *gin.Context) *model.TanvaConsumption {
 	return o
 }
 
+// TanvaXiaotModelPrefix names the 小T models this gateway relays to the TapCanvas
+// facade (channel model_mapping). Their price is the TapCanvas receipt amount,
+// so no local text price is needed to sign an order for them.
+const TanvaXiaotModelPrefix = "xiaot-agent-"
+
 func IsTanvaConsumptionModel(name string) bool {
 	// Preserve the existing signed chat contracts, while explicit media
 	// metadata can never borrow one of their historical names.
+	if strings.HasPrefix(name, TanvaXiaotModelPrefix) && len(name) > len(TanvaXiaotModelPrefix) {
+		return tanvaChatMetadataOnly(name)
+	}
 	switch name {
 	case "deepseek-v4.1-flash", "deepseek-flash", "deepseek-v4-flash", "xiaot-agent-deepseek-v4-flash", "gemini-3.5-flash":
-		var metas []model.Model
-		if model.DB.Migrator().HasTable(&model.Model{}) {
-			if err := model.DB.Where("model_name = ?", name).Find(&metas).Error; err != nil {
-				return false
-			}
-			for _, meta := range metas {
-				if meta.Kind != "" && meta.Kind != "chat" {
-					return false
-				}
-			}
-		}
-		return true
+		return tanvaChatMetadataOnly(name)
 	}
 	for _, pricing := range model.GetPricing() {
 		if pricing.ModelName != name || pricing.ModelKind != "chat" {
@@ -138,6 +135,22 @@ func IsTanvaConsumptionModel(name string) bool {
 		}
 	}
 	return false
+}
+
+// tanvaChatMetadataOnly rejects a name whose model metadata says it is not a chat model.
+func tanvaChatMetadataOnly(name string) bool {
+	var metas []model.Model
+	if model.DB.Migrator().HasTable(&model.Model{}) {
+		if err := model.DB.Where("model_name = ?", name).Find(&metas).Error; err != nil {
+			return false
+		}
+		for _, meta := range metas {
+			if meta.Kind != "" && meta.Kind != "chat" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func IsTanvaConsumptionModelID(name string) bool { return tanvaIdentifier(name) }

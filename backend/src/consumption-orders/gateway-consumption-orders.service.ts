@@ -62,7 +62,9 @@ export class GatewayConsumptionOrdersService {
     if (row.consumptionStatus) return true;
     // TapCanvas 资产规划只经签名订单结算，不受网页对话的 scope 开关限制。
     const tapcanvasPlan = (row.requestParams as any)?.gatewayConsumption?.kind === 'tapcanvas_asset_plan';
-    if (!this.isWebEnabled() && !(row.requestParams as any)?.desktopChat && !tapcanvasPlan) return false;
+    // 用户选的非默认小T模型同理：固定费只覆盖默认模型，其它模型必须按实际用量结算。
+    const selectedChatModel = (row.requestParams as any)?.deepseekBilling?.selectedModel === true;
+    if (!this.isWebEnabled() && !(row.requestParams as any)?.desktopChat && !tapcanvasPlan && !selectedChatModel) return false;
     if (row.responseStatus !== 'pending') throw new ConflictException('历史输出订单不能自动注册消费结算');
     const params = row.requestParams as any;
     const orderHash = params?.desktopChat?.bodyHash ?? params?.deepseekBilling?.bodyHash ?? params?.gatewayConsumption?.orderHash;

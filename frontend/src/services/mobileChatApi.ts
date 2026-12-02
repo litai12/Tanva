@@ -58,6 +58,20 @@ export type VideoJobSummary = {
   jobId: string; kind: string; status: string; stage: string; finalVideoUrl: string | null; prompt: string; createdAt: string;
 };
 
+/** /m 生成设置：模型与规格。存在本机，每轮随消息发送；服务端按目录校验，不认识的值回落默认。 */
+export type MobileModelPrefs = {
+  chatModel: string;
+  image: { model: string; aspectRatio: string; resolution: string; quality?: string };
+  video: { model: string; aspectRatio: string; resolution: string };
+};
+export type MobileModelCatalog = {
+  chat: Array<{ modelKey: string; label: string; billing: "fixed" | "usage" }>;
+  image: Array<{ modelKey: string; label: string; description: string; aspectRatios: string[]; resolutions: string[]; qualities: string[] }>;
+  video: Array<{ modelKey: string; label: string; description: string; aspectRatios: string[]; resolutions: string[] }>;
+  defaults: MobileModelPrefs;
+  notes: { chat: string; videoAuto: string };
+};
+
 async function call<T>(path: string, init?: AuthFetchInit): Promise<T> {
   const res = await fetchWithAuth(`${API_BASE}/api${path}`, {
     ...init,
@@ -72,6 +86,7 @@ async function call<T>(path: string, init?: AuthFetchInit): Promise<T> {
 }
 
 export const mobileChatApi = {
+  models: () => call<MobileModelCatalog>("/mobile-chat/models"),
   list: () => call<MobileConversation[]>("/mobile-chat/conversations"),
   create: () => call<MobileConversation>("/mobile-chat/conversations", { method: "POST", body: "{}" }),
   get: (id: string) => call<MobileConversation & { messages: MobileMessage[] }>(`/mobile-chat/conversations/${id}`),
@@ -96,7 +111,7 @@ export const mobileChatApi = {
   /** 发送一条消息，按 SSE 事件回调；网络断开时服务端仍会跑完本轮。 */
   async send(
     conversationId: string,
-    payload: { text: string; attachments: MobileAttachment[] },
+    payload: { text: string; attachments: MobileAttachment[]; models?: MobileModelPrefs },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SSE 帧按事件名分派，由调用方收窄
     onEvent: (event: string, data: any) => void,
     signal?: AbortSignal,

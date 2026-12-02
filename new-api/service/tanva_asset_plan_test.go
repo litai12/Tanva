@@ -619,3 +619,16 @@ func TestTanvaAssetPlanAdmissionLookupNeverGuessesARefund(t *testing.T) {
 	require.Equal(t, "reconciliation_required", o.Status)
 	require.Equal(t, 10000000-250000, userQuota(t, 720))
 }
+
+// 12-01: /m lets users pick any 小T model this gateway relays to TapCanvas
+// (xiaot-agent-*). They sign orders without a local text price because the
+// TapCanvas receipt amount prices them; non-chat metadata still refuses them.
+func TestTanvaXiaotModelsSignWithoutLocalTextPrice(t *testing.T) {
+	assetPlanFixture(t)
+	require.True(t, service.IsTanvaConsumptionModel("xiaot-agent-deepseek-v4-flash"))
+	require.True(t, service.IsTanvaConsumptionModel("xiaot-agent-gpt-5-6-terra"))
+	require.False(t, service.IsTanvaConsumptionModel("xiaot-agent-"))
+	require.False(t, service.IsTanvaConsumptionModel("gpt-5.6-terra"), "bare upstream names still need a local price")
+	require.NoError(t, model.DB.Create(&model.Model{ModelName: "xiaot-agent-not-chat", Kind: "image", Status: 1}).Error)
+	require.False(t, service.IsTanvaConsumptionModel("xiaot-agent-not-chat"))
+}

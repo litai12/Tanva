@@ -14,6 +14,9 @@ export class MobileChatController {
   private userId(req: any): string { return req.user?.id || req.user?.sub; }
 
   @Header('Cache-Control', 'no-store')
+  /** 「模型」弹层目录：对话 / 图片 / 视频模型及其可选规格。 */
+  @Get('models') models() { return this.chat.models(); }
+
   @Get('conversations') list(@Req() req: any, @Query('limit') limit?: string) { return this.chat.list(this.userId(req), Number(limit) || 30); }
 
   @Post('conversations') create(@Req() req: any) { return this.chat.create(this.userId(req)); }
