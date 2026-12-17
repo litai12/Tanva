@@ -16,7 +16,6 @@ import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard';
 import {
   CreateUserPromptDto,
-  ListOfficialPromptsDto,
   ListUserPromptsDto,
   PROMPT_LIBRARY_SOURCES,
   SetPromptFavoriteDto,
@@ -31,12 +30,6 @@ import { PromptLibraryService } from './prompt-library.service';
 @Controller('prompt-library')
 export class PromptLibraryController {
   constructor(private readonly promptLibrary: PromptLibraryService) {}
-
-  @Get('official')
-  @ApiOperation({ summary: '读取 TapCanvas 官方提示词案例库' })
-  listOfficial(@Query() query: ListOfficialPromptsDto) {
-    return this.promptLibrary.listOfficial(query);
-  }
 
   @Get('mine')
   @ApiOperation({ summary: '读取当前用户保存的提示词' })
@@ -73,7 +66,7 @@ export class PromptLibraryController {
   }
 
   @Put('favorites/:source/:promptId')
-  @ApiOperation({ summary: '设置官方或自定义提示词为常用' })
+  @ApiOperation({ summary: '设置自定义提示词为常用' })
   setFavorite(
     @Req() req: any,
     @Param('source') source: string,

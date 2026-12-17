@@ -75,7 +75,7 @@
 - 图片上游按模型准备参考图与映射规格：ToAPIs Gemini 的分辨率/搜索遵循各型号 metadata 合同；VIP 比例与档位使用标准像素表，包含舍入尺寸并保持多次归一化计费一致。已核验 Gemini 路线参考图按 10MB、JPEG/PNG/WebP 准备，其他可解码单帧格式转为远程派生资产，多帧不静默取首帧。任务查询暂态故障只继续 GET 原 ID，遵循 Retry-After 与原截止时间。结构化回执贯穿同步/异步结算，明确终态且已退款才即时退款，未知结果按原任务核账、不得仅按年龄退款或自动重提。现行合同见 `wiki/image-protocol-20261016.md`，历史见 `wiki/image-upstream-rootfix-20261014.md`。
 
 - 单图生成节点（generate / generatePro / generateRef / viewAngle / nano2 / gptImage2）须在参考图解析、上传或请求提交之前显示 running，并同步清除上一轮 taskId/taskPhase/error、重置进度起点。同步防重锁覆盖整个运行过程；准备失败必须显示失败并释放锁。停止按钮仅尝试取消已知的排队任务，不得先清除任务身份、停止轮询或开放重新生成；后台无法取消时继续等待真实终态。详见 `wiki/image-generation-submission-feedback.md`。
-- Prompt 提示词库的官方案例只能通过后端代理读取 `TAPCANVAS_PROMPT_LIBRARY_API_URL`，默认上游为 `https://tc.tanvas.cn/api/prompt-library`；前端不得固化另一仓库的样例数据或直连本机端口。视频卡片默认只加载封面，鼠标移入才按需静音播放，移出必须暂停、复位并恢复封面。用户自定义提示词与常用关系按账号写入 PostgreSQL；自定义卡片封面由用户选择图片并先上传 OSS，数据库只保存远程 HTTP(S) 引用，界面不得要求用户手填封面 URL。
+- Prompt 提示词库仅保留账号级“我的提示词”与常用关系（已移除官方案例代理）；用户自定义提示词与常用关系按账号写入 PostgreSQL，自定义卡片封面由用户选择图片并先上传 OSS，数据库只保存远程 HTTP(S) 引用，界面不得要求用户手填封面 URL。
 - 项目自动保存只接受 `content.flow.nodes` 至少包含 1 个节点的快照。Flow 缺失或节点为空时必须跳过自动保存、保留本地 `dirty` 状态，不得用空快照覆盖云端工作流；保存按钮、`Ctrl/Cmd + S` 与历史恢复的手动保存保持独立语义。
 - Flow 动态画布根节点及其挂到 `document.body` 的交互浮层必须同时标记 `translate="no"` 与 `notranslate`。浏览器网页翻译会包裹/替换 React 管理的文本节点，随后编辑 Prompt 可能触发 `removeChild` / `insertBefore` DOM 不一致；应用内中英文切换继续通过 i18n 完成。自定义 Flow 节点必须经过节点级错误边界注册，单节点渲染失败不得卸载整张工作流。
 - 异步视频查询成功后，第三方临时视频必须由后端按逐跳域名白名单下载并转存到 Tanva OSS，再把自有远程 URL 返回前端；不得把需要第三方 CORS 的原始 URL 交给浏览器下载。前端识别到已托管资产时直接复用，不重复下载上传。

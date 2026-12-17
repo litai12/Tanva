@@ -62,8 +62,8 @@
   width: min(1040px, calc(100vw - 40px));
   height: min(780px, calc(100vh - 40px));
   min-height: 560px;
-  display: grid;
-  grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--pl-border);
   border-radius: 18px;
@@ -72,12 +72,14 @@
 }
 
 .tanva-prompt-library__header {
-  min-height: 82px;
+  flex: 0 0 auto;
+  min-height: 76px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
   padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--pl-border);
 }
 
 .tanva-prompt-library__heading {
@@ -122,62 +124,8 @@
   background: var(--pl-hover);
 }
 
-.tanva-prompt-library__tabs {
-  height: 50px;
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--pl-border);
-}
-
-.tanva-prompt-library__tabs > button {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 10px;
-  border: 0;
-  color: var(--pl-muted);
-  background: transparent;
-  font-size: 14px;
-  font-weight: 650;
-  cursor: pointer;
-}
-
-.tanva-prompt-library__tabs > button::after {
-  content: "";
-  position: absolute;
-  right: 8px;
-  bottom: -1px;
-  left: 8px;
-  height: 2px;
-  border-radius: 999px 999px 0 0;
-  background: transparent;
-}
-
-.tanva-prompt-library__tabs > button.is-active {
-  color: var(--pl-text);
-}
-
-.tanva-prompt-library__tabs > button.is-active::after {
-  background: var(--pl-primary);
-}
-
-.tanva-prompt-library__tabs > button span {
-  min-width: 21px;
-  height: 21px;
-  display: inline-grid;
-  place-items: center;
-  padding: 0 6px;
-  color: var(--pl-muted);
-  border-radius: 999px;
-  background: var(--pl-subtle);
-  font-size: 11px;
-  font-weight: 650;
-}
-
 .tanva-prompt-library__toolbar {
+  flex: 0 0 auto;
   display: flex;
   gap: 10px;
   padding: 16px 24px 10px;
@@ -262,9 +210,10 @@
 }
 
 .tanva-prompt-library__filters {
+  flex: 0 0 auto;
   min-height: 44px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   padding: 0 24px 12px;
@@ -302,62 +251,15 @@
   background: var(--pl-primary-soft);
 }
 
-.tanva-prompt-library__selects {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.tanva-prompt-library__selects label {
-  position: relative;
-  height: 31px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 8px 0 10px;
-  color: var(--pl-muted);
-  border: 1px solid var(--pl-border);
-  border-radius: 8px;
-  background: var(--pl-elevated);
-  font-size: 11px;
-}
-
-.tanva-prompt-library__selects label > span {
-  color: var(--pl-faint);
-}
-
-.tanva-prompt-library__selects select {
-  max-width: 138px;
-  padding: 0 14px 0 0;
-  color: var(--pl-text);
-  border: 0;
-  outline: 0;
-  appearance: none;
-  background: transparent;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.tanva-prompt-library__selects label > svg {
-  position: absolute;
-  right: 6px;
-  pointer-events: none;
-}
-
-.tanva-prompt-library__result-count,
 .tanva-prompt-library__account-hint {
   color: var(--pl-muted);
   font-size: 11px;
   white-space: nowrap;
-}
-
-.tanva-prompt-library__account-hint {
   align-self: center;
 }
 
 .tanva-prompt-library__error {
+  flex: 0 0 auto;
   min-height: 34px;
   display: flex;
   align-items: center;
@@ -390,6 +292,7 @@
 }
 
 .tanva-prompt-library__content {
+  flex: 1 1 auto;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -443,55 +346,6 @@
   display: block;
   object-fit: cover;
   transition: transform 320ms ease;
-}
-
-.tanva-prompt-library__media-shell {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-}
-
-.tanva-prompt-library__hover-video {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 160ms ease, transform 320ms ease;
-}
-
-.tanva-prompt-library__media-shell.is-playing .tanva-prompt-library__hover-video {
-  opacity: 1;
-}
-
-.tanva-prompt-library__preview-cue {
-  position: absolute;
-  z-index: 3;
-  top: 50%;
-  left: 50%;
-  width: 42px;
-  height: 42px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.66);
-  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.2);
-  backdrop-filter: blur(8px);
-  pointer-events: none;
-  transform: translate(-50%, -50%);
-  transition: opacity 140ms ease, transform 140ms ease, background 140ms ease;
-}
-
-.tanva-prompt-library__media-shell:hover .tanva-prompt-library__preview-cue {
-  background: rgba(37, 99, 235, 0.86);
-  transform: translate(-50%, -50%) scale(1.06);
-}
-
-.tanva-prompt-library__media-shell.is-playing .tanva-prompt-library__preview-cue {
-  opacity: 0;
-  transform: translate(-50%, -50%) scale(0.88);
 }
 
 .tanva-prompt-library__card:hover .tanva-prompt-library__media {
@@ -559,30 +413,6 @@
 
 .tanva-prompt-library__type.is-video {
   color: #f5d0fe;
-}
-
-.tanva-prompt-library__favorite {
-  position: absolute;
-  z-index: 3;
-  top: 9px;
-  right: 9px;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 9px;
-  background: rgba(14, 22, 38, 0.66);
-  backdrop-filter: blur(8px);
-  cursor: pointer;
-}
-
-.tanva-prompt-library__favorite:hover,
-.tanva-prompt-library__favorite.is-active {
-  color: #fbbf24;
-  background: rgba(15, 23, 42, 0.86);
 }
 
 .tanva-prompt-library__card-copy {
@@ -749,50 +579,6 @@
   font-size: 11px;
   font-weight: 650;
   cursor: pointer;
-}
-
-.tanva-prompt-library__auto-load {
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  margin-top: 8px;
-  color: var(--pl-faint);
-}
-
-.tanva-prompt-library__auto-load > span {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--pl-primary);
-  opacity: 0.3;
-  animation: tanva-prompt-library-dot 900ms ease-in-out infinite;
-}
-
-.tanva-prompt-library__auto-load > span:nth-child(2) {
-  animation-delay: 120ms;
-}
-
-.tanva-prompt-library__auto-load > span:nth-child(3) {
-  animation-delay: 240ms;
-}
-
-.tanva-prompt-library__auto-load small {
-  margin-left: 5px;
-  font-size: 10px;
-}
-
-@keyframes tanva-prompt-library-dot {
-  0%, 70%, 100% { opacity: 0.25; transform: translateY(0); }
-  35% { opacity: 0.9; transform: translateY(-2px); }
-}
-
-.tanva-prompt-library__end {
-  margin: 18px 0 0;
-  color: var(--pl-faint);
-  font-size: 10px;
-  text-align: center;
 }
 
 .tanva-prompt-library__editor {
@@ -1041,6 +827,7 @@
 }
 
 .tanva-prompt-library__footer {
+  flex: 0 0 auto;
   min-height: 54px;
   display: flex;
   align-items: center;
@@ -1101,10 +888,6 @@
     flex-direction: column;
     gap: 9px;
   }
-
-  .tanva-prompt-library__selects {
-    justify-content: flex-start;
-  }
 }
 
 @media (max-width: 560px) {
@@ -1129,12 +912,7 @@
     padding-left: 16px;
   }
 
-  .tanva-prompt-library__tabs {
-    padding: 0 16px;
-  }
-
   .tanva-prompt-library__heading p,
-  .tanva-prompt-library__result-count,
   .tanva-prompt-library__footer > span {
     display: none;
   }
@@ -1156,7 +934,6 @@
   .tanva-prompt-library__card,
   .tanva-prompt-library__media,
   .tanva-prompt-library__skeleton span,
-  .tanva-prompt-library__auto-load > span,
   .is-spinning {
     transition: none;
     animation: none;

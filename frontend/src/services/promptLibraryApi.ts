@@ -1,74 +1,25 @@
 import { fetchWithAuth } from './authFetch';
+import {
+  buildPromptLibraryUrl,
+  type PromptLibrarySource,
+  type PromptMediaType,
+  type UserPromptInput,
+  type UserPromptItem,
+} from './promptLibraryUrl';
 
+export {
+  buildPromptLibraryUrl,
+  type PromptLibrarySource,
+  type PromptMediaType,
+  type UserPromptInput,
+  type UserPromptItem,
+};
+
+const envApiBase = (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL;
 const apiBase =
-  import.meta.env.VITE_API_BASE_URL && import.meta.env.VITE_API_BASE_URL.trim().length > 0
-    ? import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '')
+  envApiBase && envApiBase.trim().length > 0
+    ? envApiBase.trim().replace(/\/+$/, '')
     : 'http://localhost:4000';
-
-export type PromptMediaType = 'image' | 'video';
-export type PromptLibrarySource = 'official' | 'custom';
-export type PromptLibrarySort = 'name_asc' | 'time_asc' | 'time_desc';
-
-export type OfficialPromptModel = {
-  slug: string;
-  name: string;
-};
-
-export type OfficialPromptMedia = {
-  id: string;
-  kind: PromptMediaType;
-  url: string;
-  thumbnailUrl: string | null;
-  width: number | null;
-  height: number | null;
-  order: number;
-};
-
-export type OfficialPromptItem = {
-  id: string;
-  title: string;
-  description: string | null;
-  promptText: string;
-  mediaType: PromptMediaType;
-  authorLabel: string;
-  publishedAt: string | null;
-  models: OfficialPromptModel[];
-  media: OfficialPromptMedia[];
-};
-
-export type OfficialPromptFacets = {
-  media: Array<{ kind: PromptMediaType; count: number }>;
-  models: Array<{ slug: string; name: string; count: number }>;
-  allMediaCount: number;
-  allModelCount: number;
-};
-
-export type OfficialPromptPage = {
-  items: OfficialPromptItem[];
-  total: number;
-  page: number;
-  pageSize: number;
-  facets: OfficialPromptFacets;
-};
-
-export type UserPromptItem = {
-  id: string;
-  title: string;
-  description: string | null;
-  promptText: string;
-  mediaType: PromptMediaType;
-  previewUrl: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type UserPromptInput = {
-  title: string;
-  description?: string;
-  promptText: string;
-  mediaType: PromptMediaType;
-  previewUrl?: string;
-};
 
 export type PromptFavorite = {
   source: PromptLibrarySource;
@@ -89,29 +40,10 @@ const readJson = async <T>(response: Response): Promise<T> => {
   return response.json() as Promise<T>;
 };
 
-const addQuery = (path: string, values: Record<string, string | number | undefined>): string => {
-  const url = new URL(`${apiBase}${path}`);
-  Object.entries(values).forEach(([key, value]) => {
-    if (value !== undefined && String(value).trim()) url.searchParams.set(key, String(value));
-  });
-  return url.toString();
-};
+const addQuery = (path: string, values: Record<string, string | number | undefined>): string =>
+  buildPromptLibraryUrl(apiBase, path, values);
 
 export const promptLibraryApi = {
-  async listOfficial(input: {
-    query?: string;
-    model?: string;
-    mediaType?: PromptMediaType;
-    sort?: PromptLibrarySort;
-    page?: number;
-    pageSize?: number;
-  }): Promise<OfficialPromptPage> {
-    const response = await fetchWithAuth(addQuery('/api/prompt-library/official', input), {
-      timeoutMs: 20_000,
-    });
-    return readJson<OfficialPromptPage>(response);
-  },
-
   async listMine(input: { query?: string; mediaType?: PromptMediaType } = {}): Promise<UserPromptItem[]> {
     const response = await fetchWithAuth(addQuery('/api/prompt-library/mine', input));
     return readJson<UserPromptItem[]>(response);
