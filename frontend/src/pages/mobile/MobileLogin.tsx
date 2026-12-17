@@ -4,7 +4,7 @@ import { authApi, type WechatOfficialLoginSession } from '@/services/authApi';
 import { useAuthStore } from '@/stores/authStore';
 import whiteLogo from '@/assets/tanvas-mark-white.svg';
 import WelcomePrompt from './WelcomePrompt';
-import { useHideBrandLogo } from '@/pages/landing/useTenantHomepage';
+import { useHideBrandLogo, useHideMobileRegister } from '@/pages/landing/useTenantHomepage';
 
 const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 const PHONE_RE = /^1\d{10}$/;
@@ -159,6 +159,7 @@ export default function MobileLogin() {
   const field = 'h-12 min-w-0 w-full rounded-2xl border border-white/10 bg-white/[0.06] px-4 text-[16px] text-white placeholder:text-white/35 outline-none focus:border-[#4C7DFF]';
   const inWeChat = isWeChatBrowser();
   const hideLogo = useHideBrandLogo();
+  const hideRegister = useHideMobileRegister();
   const needsBindPhone = mode === 'wechat' && wechatSession?.status === 'needs_phone_bind';
 
   return (
@@ -337,9 +338,11 @@ export default function MobileLogin() {
           </div>
         </main>
 
-        <div className="pt-4 text-center text-xs text-white/40">
-          还没有账号？<a className="text-white/70 underline" href="/auth/register">注册 Tanvas</a>
-        </div>
+        {!hideRegister && (
+          <div className="pt-4 text-center text-xs text-white/40">
+            还没有账号？<a className="text-white/70 underline" href="/auth/register">注册 Tanvas</a>
+          </div>
+        )}
       </div>
     </div>
   );

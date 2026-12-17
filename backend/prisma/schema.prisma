@@ -1119,6 +1119,8 @@ model Tenant {
   hideLogo   Boolean        @default(false)
   // 是否隐藏 m 站充值入口（会员与充值、余额不足时的「去充值」按钮；电脑端不受影响）
   hideMobileRecharge Boolean @default(false)
+  // 是否隐藏 m 站登录页注册入口（仅移动站点生效；非主站分站默认开启，主站默认关闭）
+  hideMobileRegister Boolean @default(false)
   // 子租户独立 new-api 三组 key（空则回落平台 env key）。MVP 明文存储。
   newApiKey     String?
   newApiKeyVip  String?

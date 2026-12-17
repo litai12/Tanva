@@ -6,12 +6,14 @@ export interface TenantSiteInfo {
   homepage: HomepageKind;
   hideLogo: boolean;
   hideMobileRecharge: boolean;
+  hideMobileRegister: boolean;
   name: string | null;
 }
 
 const CACHE_KEY = 'tenant-homepage';
 const HIDE_LOGO_CACHE_KEY = 'tenant-hide-logo';
 const HIDE_MOBILE_RECHARGE_CACHE_KEY = 'tenant-hide-mobile-recharge';
+const HIDE_MOBILE_REGISTER_CACHE_KEY = 'tenant-hide-mobile-register';
 const KNOWN_KINDS: HomepageKind[] = ['default', 'newway', 'xingdou'];
 
 function normalizeKind(value: unknown): HomepageKind | null {
@@ -59,6 +61,7 @@ function fetchSiteInfoOnce(): Promise<TenantSiteInfo> {
         homepage: normalizeKind(data?.homepage) ?? 'default',
         hideLogo: Boolean(data?.hideLogo),
         hideMobileRecharge: Boolean(data?.hideMobileRecharge),
+        hideMobileRegister: Boolean(data?.hideMobileRegister),
         name: typeof data?.name === 'string' ? data.name : null,
       };
       cachedSiteInfo = info;
@@ -67,6 +70,7 @@ function fetchSiteInfoOnce(): Promise<TenantSiteInfo> {
         sessionStorage.setItem(CACHE_KEY, info.homepage);
         sessionStorage.setItem(HIDE_LOGO_CACHE_KEY, info.hideLogo ? '1' : '0');
         sessionStorage.setItem(HIDE_MOBILE_RECHARGE_CACHE_KEY, info.hideMobileRecharge ? '1' : '0');
+        sessionStorage.setItem(HIDE_MOBILE_REGISTER_CACHE_KEY, info.hideMobileRegister ? '1' : '0');
       } catch {
         /* 隐私模式等场景忽略 */
       }
@@ -150,6 +154,34 @@ export function useHideMobileRecharge(): boolean {
     fetchSiteInfoOnce()
       .then((info) => {
         if (!cancelled) setHidden(info.hideMobileRecharge);
+      })
+      .catch(() => {
+        if (!cancelled) setHidden(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return hidden;
+}
+
+/**
+ * 当前租户是否开启「隐藏 m 站登录页注册入口」（底部「还没有账号？注册 Tanvas」）。
+ * 与 useHideBrandLogo 共享同一次 site-info 请求；首次加载无缓存时先返回 true，
+ * 避免开启隐藏的分站闪现注册链接；接口失败回落 false（不隐藏）。
+ */
+export function useHideMobileRegister(): boolean {
+  const [hidden, setHidden] = useState<boolean>(() => {
+    if (cachedSiteInfo) return cachedSiteInfo.hideMobileRegister;
+    return readBoolCache(HIDE_MOBILE_REGISTER_CACHE_KEY) ?? true;
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchSiteInfoOnce()
+      .then((info) => {
+        if (!cancelled) setHidden(info.hideMobileRegister);
       })
       .catch(() => {
         if (!cancelled) setHidden(false);

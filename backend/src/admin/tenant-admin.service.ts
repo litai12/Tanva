@@ -77,6 +77,7 @@ export class TenantAdminService {
       homepage: t.homepage ?? 'default',
       hideLogo: Boolean(t.hideLogo),
       hideMobileRecharge: Boolean(t.hideMobileRecharge),
+      hideMobileRegister: Boolean(t.hideMobileRegister),
       createdAt: t.createdAt,
       userCount: countMap.get(t.id) ?? 0,
       admins: t.isPlatform ? [] : (adminsMap.get(t.id) ?? []),
@@ -177,7 +178,13 @@ export class TenantAdminService {
     if (exists) throw new BadRequestException('slug 已存在');
 
     const tenant = await (this.prisma as any).tenant.create({
-      data: { slug, name: dto.name, status: 'active', isPlatform: false },
+      data: {
+        slug,
+        name: dto.name,
+        status: 'active',
+        isPlatform: false,
+        hideMobileRegister: true,
+      },
     });
 
     await this.clonePlatformMembershipPlans(tenant.id);
@@ -234,6 +241,9 @@ export class TenantAdminService {
         ...(typeof dto.hideLogo === 'boolean' ? { hideLogo: dto.hideLogo } : {}),
         ...(typeof dto.hideMobileRecharge === 'boolean'
           ? { hideMobileRecharge: dto.hideMobileRecharge }
+          : {}),
+        ...(typeof dto.hideMobileRegister === 'boolean'
+          ? { hideMobileRegister: dto.hideMobileRegister }
           : {}),
       },
     });

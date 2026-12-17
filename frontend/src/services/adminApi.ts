@@ -420,6 +420,8 @@ export interface TenantInfo {
   hideLogo?: boolean;
   // 是否隐藏 m 站充值入口（仅移动站点生效）
   hideMobileRecharge?: boolean;
+  // 是否隐藏 m 站登录页注册入口（仅移动站点生效；非主站分站默认开启）
+  hideMobileRegister?: boolean;
   createdAt: string;
   userCount: number;
   // 分站管理员列表及其积分池余额（主站超管可直接充值）
@@ -507,6 +509,7 @@ export async function updateTenant(
     homepage?: "default" | "newway" | "xingdou";
     hideLogo?: boolean;
     hideMobileRecharge?: boolean;
+    hideMobileRegister?: boolean;
   },
 ): Promise<TenantInfo> {
   const response = await request(`/api/admin/tenants/${id}`, {

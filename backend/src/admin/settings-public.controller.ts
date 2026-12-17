@@ -21,7 +21,14 @@ export class SettingsPublicController {
     const tenantId = this.tenantContext.getTenantId();
     const tenant = await (this.prisma as any).tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true, name: true, homepage: true, hideLogo: true, hideMobileRecharge: true },
+      select: {
+        id: true,
+        name: true,
+        homepage: true,
+        hideLogo: true,
+        hideMobileRecharge: true,
+        hideMobileRegister: true,
+      },
     });
     return {
       tenantId,
@@ -29,6 +36,7 @@ export class SettingsPublicController {
       homepage: tenant?.homepage ?? 'default',
       hideLogo: Boolean(tenant?.hideLogo),
       hideMobileRecharge: Boolean(tenant?.hideMobileRecharge),
+      hideMobileRegister: Boolean(tenant?.hideMobileRegister),
     };
   }
 

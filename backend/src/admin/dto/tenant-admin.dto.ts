@@ -40,6 +40,11 @@ export class UpdateTenantDto {
   @IsOptional()
   @IsBoolean()
   hideMobileRecharge?: boolean;
+
+  // 是否隐藏 m 站登录页注册入口（仅移动站点生效；非主站分站默认开启）
+  @IsOptional()
+  @IsBoolean()
+  hideMobileRegister?: boolean;
 }
 
 export class AddDomainDto {
